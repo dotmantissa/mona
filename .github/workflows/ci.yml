@@ -43,7 +43,9 @@ jobs:
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip --isolated install --only-binary=:all: --require-hashes -r requirements-dev.txt
+      - name: Install hash-locked wheels
+        run: >-
+          python -m pip --isolated install --only-binary=:all: --require-hashes -r requirements-dev.txt
       - name: Require an actionable refusal
         env:
           PYTHONPATH: src
