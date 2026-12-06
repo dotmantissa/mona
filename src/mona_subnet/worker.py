@@ -6,6 +6,7 @@ import hashlib
 import os
 from pathlib import Path
 import secrets
+from tempfile import NamedTemporaryFile
 
 from .protocol import BuildEvidence, WitnessCommit, WitnessReveal, witness_commitment
 from .trust import PinnedRoundTrust
@@ -17,6 +18,23 @@ class PendingOpening:
     commitment: Envelope
     opening: Envelope
     workflow_evidence: Envelope
+
+
+def persist_once(path: Path, content: bytes) -> None:
+    with NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False) as pending:
+        temporary = Path(pending.name)
+        try:
+            pending.write(content)
+            pending.flush()
+            os.fsync(pending.fileno())
+            os.link(temporary, path, follow_symlinks=False)
+        finally:
+            temporary.unlink()
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
 
 
 def commit_build(trust: PinnedRoundTrust, intent_envelope: Envelope, seat_id: str, wheel: Path,
@@ -38,17 +56,24 @@ def commit_build(trust: PinnedRoundTrust, intent_envelope: Envelope, seat_id: st
     sealed = sign(WitnessCommit(intent_envelope.id, seat_id, commitment), seat.participant, signer)
     opening = sign(WitnessReveal(intent_envelope.id, seat_id, rebuilt, nonce, workflow_evidence.id), seat.participant, signer)
     trust.verify(sealed, WitnessCommit, issuer=seat.participant)
-    descriptor = os.open(private_spool, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(descriptor, "wb") as storage:
-        storage.write(canonical(asdict(PendingOpening(sealed, opening, workflow_evidence))))
-        storage.flush()
-        os.fsync(storage.fileno())
-    directory = os.open(private_spool.parent, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(directory)
-    finally:
-        os.close(directory)
+    persist_once(private_spool, canonical(asdict(PendingOpening(sealed, opening, workflow_evidence))))
     return sealed
+
+
+def resume_commit(trust: PinnedRoundTrust, intent: Envelope, seat_id: str, private_spool: Path, *, now: int) -> Envelope:
+    core = trust.intent(intent).core
+    require(trust.candidate_embargoed and core.frozen_at <= now < core.commit_close, "COMMIT_NOT_OPEN")
+    pending = decode_record(PendingOpening, private_spool.read_bytes())
+    seat = trust.roster.seat(seat_id)
+    commitment = trust.verify(pending.commitment, WitnessCommit, issuer=seat.participant)
+    opening = trust.verify(pending.opening, WitnessReveal, issuer=seat.participant)
+    evidence = trust.verify(pending.workflow_evidence, BuildEvidence, issuer=seat.workflow)
+    require(commitment.intent_id == opening.intent_id == evidence.intent_id == intent.id
+            and commitment.seat_id == opening.seat_id == evidence.builder == seat_id
+            and opening.evidence_id == pending.workflow_evidence.id and opening.rebuild_digest == evidence.rebuild_digest
+            and commitment.commitment == witness_commitment(intent.id, seat, opening.rebuild_digest, opening.nonce),
+            "WRONG_SPOOLED_OPENING")
+    return pending.commitment
 
 
 def reveal_build(trust: PinnedRoundTrust, intent: Envelope, private_spool: Path, *, now: int) -> tuple[Envelope, Envelope]:
