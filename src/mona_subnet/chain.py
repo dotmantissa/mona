@@ -8,6 +8,10 @@ from .scoring import QuorumReport
 from .trust import PinnedRoundTrust
 from .wire import Envelope, ProtocolError, canonical, digest, framed_hash, hex_bytes, identifier, require, timestamp
 
+DEFAULTABLE_WEIGHT_PARAMETERS = frozenset({
+    "MinAllowedWeights", "MaxWeightsLimit", "WeightsVersionKey", "CommitRevealWeightsEnabled",
+})
+
 
 class FinalizedReader(Protocol):
     def genesis(self) -> str: ...
@@ -47,7 +51,8 @@ class SubstrateReader:
         self.rpc.init_runtime(block_hash=block_hash)
         storage = StorageKey.create_from_storage_function(pallet, item, list(keys), runtime_config=self.rpc.runtime_config,
                                                           metadata=self.rpc.metadata)
-        if self._rpc("state_getStorage", [storage.to_hex(), block_hash]) is None:
+        if self._rpc("state_getStorage", [storage.to_hex(), block_hash]) is None and not (
+                pallet == "SubtensorModule" and item in DEFAULTABLE_WEIGHT_PARAMETERS):
             return None
         return self.rpc.query(pallet, item, list(keys), block_hash=block_hash).value
 

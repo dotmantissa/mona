@@ -62,6 +62,8 @@ class Operator:
             self.state.floor_policy(self.gate.profile, policy.version, evidence.policy.id, persist=persist)
         except ProtocolError as error:
             decision = replace(decision, outcome=Outcome.HOLD, reason=str(error), expires_at=None)
+        if decision.outcome is Outcome.ALLOW and self.clock() >= decision.expires_at:
+            decision = replace(decision, outcome=Outcome.UNKNOWN, reason="DECISION_EXPIRED_DURING_CHECK", expires_at=None)
         return decision, evidence
 
     @staticmethod
@@ -124,6 +126,9 @@ class Operator:
                 self.state.append(entry.transition(Status.FAILED, self.clock()))
                 return Upgrade(self._refuse(decision, error))
             self.state.append(entry.transition(Status.PROMOTING, self.clock()))
+            if self.clock() >= final.expires_at:
+                self.state.append(entry.transition(Status.FAILED, self.clock()))
+                return Upgrade(replace(final, outcome=Outcome.UNKNOWN, reason="DECISION_EXPIRED_BEFORE_SWITCH", expires_at=None))
             try:
                 switch(root, release.name)
                 self.adapter.restart()

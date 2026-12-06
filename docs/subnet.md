@@ -26,7 +26,7 @@ seat-b = "<witness hotkey>"
 seat-c = "<witness hotkey>"
 ```
 
-Pin the authorized genesis hash and derive the registration ID with `framed_hash("subnet-registration", [genesis, netuid, registration_height])`. The owner signs `OwnerPolicy.payload()` with the expected SR25519 account and delivers canonical `SignedOwnerPolicy`. That statement binds the exact policy ID to the registration. A fresh finalized read must agree on genesis, active registration, and current owner; possible storage defaults are checked for actual presence. Omitting `[chain]` leaves the operator deliberately in `LOCAL_PIN` mode.
+Pin the authorized genesis hash and derive the registration ID with `framed_hash("subnet-registration", [genesis, netuid, registration_height])`. The owner signs `OwnerPolicy.payload()` with the expected SR25519 account and delivers canonical `SignedOwnerPolicy`. That statement binds the exact policy ID to the registration. A fresh finalized read must agree on genesis, active registration, and current owner; identity lookups check storage presence, while weight parameters can use defaults decoded from the finalized runtime metadata. Omitting `[chain]` leaves the operator deliberately in `LOCAL_PIN` mode.
 
 ```bash
 mona weights --profile ops.toml propose > proposal.json
