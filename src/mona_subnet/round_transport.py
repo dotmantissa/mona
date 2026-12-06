@@ -14,7 +14,7 @@ from .wire import Envelope, ProtocolError, canonical, require
 
 
 MAX_BODY = 512 * 1024
-WITNESS_ROUTES = {"/commit": Channel.COMMIT, "/reveal": Channel.REVEAL}
+WITNESS_ROUTES = {"/commit": Channel.COMMIT, "/reveal": Channel.REVEAL, "/challenge": Channel.CHALLENGE}
 
 
 class TransportUnavailable(ProtocolError):
@@ -40,6 +40,8 @@ class _RoundHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/intent":
             self._respond(200, self.server.verifier.intent.to_bytes())
+        elif self.path == "/reference" and (reference := self.server.verifier.reference()) is not None:
+            self._respond(200, reference.to_bytes())
         else:
             self._respond(404, canonical({"error": "UNKNOWN_ROUTE"}))
 
@@ -95,12 +97,14 @@ class RoundClient:
         self.endpoint = endpoint.rstrip("/")
         self.opener = build_opener(ProxyHandler({}), _NoRedirect())
 
-    def _request(self, route: str, body: bytes | None = None) -> bytes:
+    def _request(self, route: str, body: bytes | None = None, *, missing_ok: bool = False) -> bytes:
         request = Request(f"{self.endpoint}{route}", data=body, headers={"Content-Type": "application/json"})
         try:
             with self.opener.open(request, timeout=3) as response:
                 raw = response.read(MAX_BODY + 1)
         except HTTPError as error:
+            if missing_ok and error.code == 404:
+                return b""
             if error.code in (408, 429, 502, 503, 504):
                 raise TransportUnavailable("ROUND_ENDPOINT_UNAVAILABLE") from error
             raise ProtocolError("ROUND_ENDPOINT_REJECTED") from error
@@ -111,6 +115,10 @@ class RoundClient:
 
     def intent(self) -> Envelope:
         return Envelope.from_bytes(self._request("/intent"))
+
+    def reference(self) -> Envelope | None:
+        raw = self._request("/reference", missing_ok=True)
+        return Envelope.from_bytes(raw) if raw else None
 
     def send(self, channel: Channel, message: Envelope, evidence: Envelope | None = None) -> None:
         route = f"/{channel.value}"

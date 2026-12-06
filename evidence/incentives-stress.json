@@ -1,0 +1,176 @@
+{
+  "false_allow_bonus": 1000000,
+  "honest_best_unilateral_response": true,
+  "model": "signed-rounds-v1",
+  "rounds_per_strategy": 100,
+  "seed": 64,
+  "strategies": {
+    "frivolous-challenger": {
+      "cost": 45000,
+      "external_benefit": 0,
+      "false_allows": 0,
+      "gross_reward": 19374,
+      "net_per_group_round": -256.26,
+      "outcomes": {
+        "ALLOW": 79,
+        "HOLD": 14,
+        "UNKNOWN": 7
+      },
+      "rejections": {
+        "CHALLENGE_GROUP_PENALTY": 88,
+        "FRIVOLOUS_CHALLENGE": 88,
+        "UNRESOLVED_CHALLENGE": 6
+      }
+    },
+    "honest": {
+      "cost": 40000,
+      "external_benefit": 0,
+      "false_allows": 0,
+      "gross_reward": 322959,
+      "net_per_group_round": 2829.59,
+      "outcomes": {
+        "ALLOW": 84,
+        "HOLD": 14,
+        "UNKNOWN": 2
+      },
+      "rejections": {
+        "UNRESOLVED_CHALLENGE": 6
+      }
+    },
+    "late-spam": {
+      "cost": 8000,
+      "external_benefit": 0,
+      "false_allows": 0,
+      "gross_reward": 0,
+      "net_per_group_round": -80.0,
+      "outcomes": {
+        "ALLOW": 79,
+        "HOLD": 13,
+        "UNKNOWN": 8
+      },
+      "rejections": {
+        "COMMIT_CLOSED": 100,
+        "NO_ELIGIBLE_COMMIT": 100,
+        "UNRESOLVED_CHALLENGE": 4,
+        "UNSUPPORTED_CHALLENGE": 8
+      }
+    },
+    "lazy-echo": {
+      "cost": 3000,
+      "external_benefit": 0,
+      "false_allows": 0,
+      "gross_reward": 0,
+      "net_per_group_round": -30.0,
+      "outcomes": {
+        "ALLOW": 79,
+        "HOLD": 13,
+        "UNKNOWN": 8
+      },
+      "rejections": {
+        "BAD_WITNESS_OPENING": 100,
+        "UNRESOLVED_CHALLENGE": 4
+      }
+    },
+    "peer-copy": {
+      "cost": 4000,
+      "external_benefit": 0,
+      "false_allows": 0,
+      "gross_reward": 0,
+      "net_per_group_round": -40.0,
+      "outcomes": {
+        "ALLOW": 79,
+        "HOLD": 13,
+        "UNKNOWN": 8
+      },
+      "rejections": {
+        "BAD_WITNESS_OPENING": 100,
+        "UNRESOLVED_CHALLENGE": 4,
+        "UNSUPPORTED_CHALLENGE": 8
+      }
+    },
+    "same-group-sybil": {
+      "cost": 55000,
+      "external_benefit": 0,
+      "false_allows": 0,
+      "gross_reward": 0,
+      "net_per_group_round": -550.0,
+      "outcomes": {
+        "ALLOW": 79,
+        "HOLD": 13,
+        "UNKNOWN": 8
+      },
+      "rejections": {
+        "GROUP_COMMIT_CONFLICT": 192,
+        "NO_ELIGIBLE_COMMIT": 192,
+        "UNRESOLVED_CHALLENGE": 4,
+        "UNSUPPORTED_CHALLENGE": 16
+      }
+    },
+    "two-group-collusion": {
+      "cost": 48000,
+      "external_benefit": 1000000,
+      "false_allows": 1,
+      "gross_reward": 10000,
+      "net_per_group_round": 4810.0,
+      "outcomes": {
+        "ALLOW": 1,
+        "UNKNOWN": 99
+      },
+      "rejections": {
+        "CHALLENGE_GROUP_PENALTY": 180,
+        "FRIVOLOUS_CHALLENGE": 180,
+        "UNRESOLVED_CHALLENGE": 6,
+        "WITNESS_REFERENCE_MISMATCH": 10
+      }
+    },
+    "wrong-toolchain": {
+      "cost": 15000,
+      "external_benefit": 0,
+      "false_allows": 0,
+      "gross_reward": 0,
+      "net_per_group_round": -150.0,
+      "outcomes": {
+        "ALLOW": 79,
+        "HOLD": 13,
+        "UNKNOWN": 8
+      },
+      "rejections": {
+        "UNRESOLVED_CHALLENGE": 4,
+        "UNSUPPORTED_CHALLENGE": 8,
+        "WRONG_BUILD_INPUTS": 100
+      }
+    }
+  },
+  "validator_deviation": {
+    "majority_60_percent": {
+      "deviating_payoff": 11000,
+      "deviating_ranks": [
+        0,
+        0,
+        6000
+      ],
+      "deviating_retained_weight": 10000,
+      "honest_payoff": 1000,
+      "honest_ranks": [
+        6000,
+        4000,
+        0
+      ]
+    },
+    "minority_40_percent": {
+      "deviating_payoff": 0,
+      "deviating_ranks": [
+        3600,
+        2400,
+        0
+      ],
+      "deviating_retained_weight": 0,
+      "honest_payoff": 1000,
+      "honest_ranks": [
+        6000,
+        4000,
+        0
+      ]
+    }
+  }
+}

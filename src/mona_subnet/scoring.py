@@ -5,15 +5,16 @@ from dataclasses import dataclass
 
 from .journal import Channel, Receipt, RoundSnapshot
 from .protocol import (
-    BuildEvidence, CandidateOpening, IncentiveIntent, ReferenceResult, ReleaseCore, WitnessCommit, WitnessReveal,
+    BuildEvidence, CandidateOpening, IncentiveIntent, ReferenceChallenge, ReferenceResult, ReleaseCore, WitnessCommit, WitnessReveal,
     WitnessSeat, candidate_commitment, witness_commitment,
 )
-from .trust import PinnedRoundTrust
+from .trust import AdjudicatedRoster, PinnedRoundTrust
 from .wire import Envelope, Message, ProtocolError, digest, identifier, require, timestamp
 
 QUORUM = 2
 BASE_POINTS = 1000
 SPEED_POINTS = 200
+CHALLENGE_POINTS = 100
 
 
 @dataclass(frozen=True, order=True, slots=True)
@@ -83,7 +84,7 @@ class GroupScore:
 
     def __post_init__(self) -> None:
         identifier(self.group)
-        require(type(self.points) is int and BASE_POINTS <= self.points <= BASE_POINTS + SPEED_POINTS,
+        require(type(self.points) is int and BASE_POINTS <= self.points <= BASE_POINTS + SPEED_POINTS + CHALLENGE_POINTS,
                 "INVALID_ROUND_POINTS")
 
 
@@ -147,6 +148,7 @@ def score(trust: PinnedRoundTrust, signed_intent: Envelope, snapshot: RoundSnaps
     expiry = core.expires_at
     bad_candidate_opening = False
     commit_times: dict[str, int] = {}
+    upheld: set[str] = set()
 
     def accept(receipt: Receipt) -> None:
         accepted.add(receipt.message.id)
@@ -162,7 +164,8 @@ def score(trust: PinnedRoundTrust, signed_intent: Envelope, snapshot: RoundSnaps
         common = (intent_id, candidate, reference, tuple(sorted(credits)), tuple(sorted(accepted)),
                   tuple(sorted(rejected)), reason, now, expiry)
         if isinstance(intent, IncentiveIntent):
-            samples = tuple(GroupScore(credit.group, BASE_POINTS + timeliness_points(core, commit_times[credit.group]))
+            samples = tuple(GroupScore(credit.group, BASE_POINTS + timeliness_points(core, commit_times[credit.group])
+                                       + CHALLENGE_POINTS * (credit.group in upheld))
                             for credit in sorted(credits))
             return IncentiveReport(*common, intent.slot, samples)
         return QuorumReport(*common)
@@ -200,6 +203,8 @@ def score(trust: PinnedRoundTrust, signed_intent: Envelope, snapshot: RoundSnaps
 
     openings: dict[str, tuple[Receipt, CandidateOpening]] = {}
     references: dict[str, tuple[Receipt, ReferenceResult, int]] = {}
+    arbitrations: dict[str, tuple[Receipt, ReferenceResult, int]] = {}
+    challenges: list[tuple[Receipt, ReferenceChallenge, str]] = []
     reveals: dict[str, dict[str, tuple[Receipt, WitnessReveal, int]]] = defaultdict(dict)
     for receipt in sorted(unique, key=lambda item: (item.received_at, item.message.id,
                                                     item.evidence.id if item.evidence else "")):
@@ -215,16 +220,28 @@ def score(trust: PinnedRoundTrust, signed_intent: Envelope, snapshot: RoundSnaps
                     bad_candidate_opening = True
                     raise ProtocolError("BAD_CANDIDATE_OPENING")
                 openings.setdefault(receipt.message.id, (receipt, opening))
-            elif receipt.channel is Channel.REFERENCE:
-                reference = trust.verify(receipt.message, ReferenceResult, issuer=trust.roster.reference)
+            elif receipt.channel in (Channel.REFERENCE, Channel.ARBITRATION):
+                if receipt.channel is Channel.ARBITRATION:
+                    require(isinstance(trust.roster, AdjudicatedRoster), "ARBITRATION_NOT_ENABLED")
+                    role, workflow = trust.roster.arbiter, trust.roster.arbiter_workflow
+                    destination = arbitrations
+                else:
+                    role, workflow = trust.roster.reference, trust.roster.reference_workflow
+                    destination = references
+                reference = trust.verify(receipt.message, ReferenceResult, issuer=role)
                 require(reference.intent_id == intent_id, "FOREIGN_INTENT")
                 require(receipt.received_at < reference.expires_at, "EXPIRED_REFERENCE")
                 evidence = _build_evidence(trust, core, receipt, evidence_id=reference.evidence_id,
-                                           intent_id=intent_id, builder=trust.roster.reference,
-                                           workflow=trust.roster.reference_workflow,
+                                           intent_id=intent_id, builder=role, workflow=workflow,
                                            rebuild_digest=reference.rebuild_digest)
-                references.setdefault(receipt.message.id, (receipt, reference, min(evidence.expires_at,
-                                                                                  reference.expires_at)))
+                destination.setdefault(receipt.message.id, (receipt, reference, min(evidence.expires_at, reference.expires_at)))
+            elif receipt.channel is Channel.CHALLENGE:
+                require(isinstance(intent, IncentiveIntent) and receipt.evidence is None, "CHALLENGE_NOT_ENABLED")
+                challenge = trust.verify(receipt.message, ReferenceChallenge)
+                seat = trust.roster.seat(challenge.seat_id)
+                require(challenge.intent_id == intent_id and receipt.message.issuer == seat.participant,
+                        "UNAUTHORIZED_CHALLENGE")
+                challenges.append((receipt, challenge, seat.group))
             else:
                 require(receipt.channel is Channel.REVEAL, "UNKNOWN_CHANNEL")
                 reveal = trust.verify(receipt.message, WitnessReveal)
@@ -266,12 +283,12 @@ def score(trust: PinnedRoundTrust, signed_intent: Envelope, snapshot: RoundSnaps
         for receipt, _, _ in (*references.values(), *results.values()):
             reject(receipt, "REFERENCE_DISPUTED")
         return finish("REFERENCE_DISPUTED", candidate=candidate_digest)
-    fresh_references = []
-    for receipt, _, reference_expiry in references.values():
+    fresh_references = {}
+    for reference_id, (receipt, _, reference_expiry) in references.items():
         if reference_expiry <= now:
             reject(receipt, "EXPIRED_REFERENCE")
             continue
-        fresh_references.append(reference_expiry)
+        fresh_references[reference_id] = (receipt.received_at, reference_expiry)
         accept(receipt)
     if not fresh_references:
         for receipt, _, _ in results.values():
@@ -279,9 +296,49 @@ def score(trust: PinnedRoundTrust, signed_intent: Envelope, snapshot: RoundSnaps
         return finish("REFERENCE_MISSING", candidate=candidate_digest)
 
     reference_digest = next(iter(digests))
-    expiry = min(expiry, *fresh_references)
+    expiry = min(expiry, *(deadline for _, deadline in fresh_references.values()))
+    admitted: dict[str, dict[str, tuple[Receipt, str]]] = defaultdict(dict)
+    penalized: set[str] = set()
+    for receipt, challenge, group in challenges:
+        current = results.get(group)
+        original = fresh_references.get(challenge.reference_id)
+        if (current is None or original is None or current[0].message.id != challenge.reveal_id
+                or current[1].seat_id != challenge.seat_id or max(current[0].received_at, original[0]) > receipt.received_at):
+            reject(receipt, "UNSUPPORTED_CHALLENGE")
+            continue
+        admitted[group].setdefault(receipt.message.id, (receipt, current[1].rebuild_digest))
+    divergent = {}
+    for group, submissions in admitted.items():
+        if len(submissions) != 1 or next(iter(submissions.values()))[1] == reference_digest:
+            penalized.add(group)
+            for receipt, _ in submissions.values():
+                reject(receipt, "FRIVOLOUS_CHALLENGE")
+        else:
+            divergent[group] = next(iter(submissions.values()))
+    if divergent:
+        alternatives = {reference.rebuild_digest for _, reference, _ in arbitrations.values()}
+        fresh = [(receipt, deadline) for receipt, _, deadline in arbitrations.values() if deadline > now]
+        if (len(alternatives) != 1 or not fresh or any(reference.disputed for _, reference, _ in arbitrations.values())
+                or not alternatives <= {reference_digest, *(claimed for _, claimed in divergent.values())}):
+            for receipt, _ in divergent.values():
+                reject(receipt, "UNRESOLVED_CHALLENGE")
+            return finish("REFERENCE_DISPUTED", candidate=candidate_digest)
+        reference_digest = next(iter(alternatives))
+        for receipt, deadline in fresh:
+            accept(receipt)
+            expiry = min(expiry, deadline)
+        for group, (receipt, claimed) in divergent.items():
+            if claimed == reference_digest:
+                accept(receipt)
+                upheld.add(group)
+            else:
+                reject(receipt, "FRIVOLOUS_CHALLENGE")
+                penalized.add(group)
     credits = []
     for group, (receipt, reveal, witness_expiry) in results.items():
+        if group in penalized:
+            reject(receipt, "CHALLENGE_GROUP_PENALTY")
+            continue
         if reveal.rebuild_digest != reference_digest:
             reject(receipt, "WITNESS_REFERENCE_MISMATCH")
             continue

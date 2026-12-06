@@ -17,6 +17,7 @@ from mona_subnet.verdict import Outcome
 from mona_subnet.chain import WeightProposal, observe_report_weights, propose_weights
 from mona_subnet.experiment import Study, compare
 from mona_subnet.incentives import ArchivedRound
+from mona_subnet.simulation import simulate
 from mona_subnet.wire import Envelope, ProtocolError, canonical, decode_record, hex_bytes, require, sign
 
 from .config import Profile, bounded_read
@@ -58,6 +59,10 @@ def _parser() -> ArgumentParser:
             command.add_argument("--history", type=Path, help="canonical signed round archive used by the weight proposal")
     study = commands.add_parser("compare")
     study.add_argument("--study", type=Path, required=True)
+    simulator = commands.add_parser("simulate")
+    simulator.add_argument("--seed", type=int, default=677)
+    simulator.add_argument("--rounds", type=int, default=500)
+    simulator.add_argument("--false-allow-bonus", type=int, default=10_000)
     launcher = commands.add_parser("launch")
     launcher.add_argument("--root", type=Path, required=True)
     return parser
@@ -128,6 +133,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "compare":
             _print(compare(decode_record(Study, bounded_read(args.study))))
+            return 0
+        if args.command == "simulate":
+            _print(simulate(args.seed, args.rounds, args.false_allow_bonus))
             return 0
         profile = Profile.read(args.profile)
         if args.command == "weights":

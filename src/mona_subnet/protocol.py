@@ -187,6 +187,20 @@ class ReferenceResult(Message):
         timestamp(self.expires_at)
 
 
+@dataclass(frozen=True, slots=True)
+class ReferenceChallenge(Message):
+    wire_type = "mona/reference-challenge"
+    intent_id: str
+    seat_id: str
+    reference_id: str
+    reveal_id: str
+
+    def __post_init__(self) -> None:
+        identifier(self.seat_id)
+        for value in (self.intent_id, self.reference_id, self.reveal_id):
+            digest(value)
+
+
 def candidate_commitment(core: ReleaseCore, artifact_digest: str, nonce: str) -> str:
     digest(artifact_digest)
     digest(nonce)

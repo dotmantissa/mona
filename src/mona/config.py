@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from mona_subnet.protocol import ReleaseCore
 from mona_subnet.chain import ChainUnavailable, SignedOwnerPolicy, SubstrateReader, verify_binding
-from mona_subnet.trust import PinnedRoundTrust, Roster
+from mona_subnet.trust import PinnedRoundTrust, decode_roster
 from mona_subnet.wire import Envelope, ProtocolError, decode_record, hex_bytes, identifier, require
 
 from .deployment import Deployment, PM2Adapter
@@ -110,7 +110,7 @@ class Profile:
         config = self.data["round"]
         require(set(config) == {"core", "roster", "candidate_embargoed"}, "INVALID_ROUND_PROFILE")
         core = decode_record(ReleaseCore, bounded_read(self.path(config["core"])))
-        roster = decode_record(Roster, bounded_read(self.path(config["roster"])))
+        roster = decode_roster(bounded_read(self.path(config["roster"])))
         keys = {issuer: public_key(raw) for issuer, raw in self.data["keys"].items()}
         return PinnedRoundTrust(core, roster, keys, config["candidate_embargoed"])
 

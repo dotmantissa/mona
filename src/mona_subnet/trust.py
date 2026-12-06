@@ -7,7 +7,7 @@ from types import MappingProxyType
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from .protocol import IncentiveIntent, ReleaseCore, ReleaseIntent, WitnessSeat
-from .wire import Envelope, Message, ProtocolError, framed_hash, identifier, require, verify
+from .wire import Envelope, Message, ProtocolError, decode_record, framed_hash, identifier, require, verify
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +46,32 @@ class Roster:
 
 
 @dataclass(frozen=True, slots=True)
+class AdjudicatedRoster(Roster):
+    arbiter: str
+    arbiter_workflow: str
+
+    def __post_init__(self) -> None:
+        Roster.__post_init__(self)
+        identifier(self.arbiter)
+        identifier(self.arbiter_workflow)
+        require(self.arbiter != self.arbiter_workflow and not Roster.keys.fget(self) & {self.arbiter, self.arbiter_workflow},
+                "SHARED_ARBITER_KEY")
+
+    @property
+    def keys(self) -> frozenset[str]:
+        return Roster.keys.fget(self) | {self.arbiter, self.arbiter_workflow}
+
+
+def decode_roster(raw: bytes) -> Roster:
+    try:
+        return decode_record(Roster, raw)
+    except ProtocolError as error:
+        if str(error) != "BAD_FIELDS":
+            raise
+    return decode_record(AdjudicatedRoster, raw)
+
+
+@dataclass(frozen=True, slots=True)
 class PinnedRoundTrust:
     core: ReleaseCore
     roster: Roster
@@ -71,4 +97,5 @@ class PinnedRoundTrust:
         schema = IncentiveIntent if envelope.kind == IncentiveIntent.wire_type else ReleaseIntent
         intent = self.verify(envelope, schema, issuer=self.core.publisher)
         require(intent.core == self.core, "UNAPPROVED_INTENT")
+        require(isinstance(intent, IncentiveIntent) == isinstance(self.roster, AdjudicatedRoster), "WRONG_ROUND_PROTOCOL")
         return intent

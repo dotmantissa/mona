@@ -5,9 +5,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .journal import Channel, Receipt, RoundJournal
-from .protocol import BuildEvidence, CandidateOpening, ReferenceResult, WitnessCommit, WitnessReveal
+from .protocol import BuildEvidence, CandidateOpening, ReferenceChallenge, ReferenceResult, WitnessCommit, WitnessReveal
 from .scoring import score, verify_report
-from .trust import PinnedRoundTrust
+from .trust import AdjudicatedRoster, PinnedRoundTrust
 from .wire import Envelope, ProtocolError, require, sign
 from .worker import commit_build, persist_once, resume_commit, reveal_build
 
@@ -19,6 +19,13 @@ class RoundVerifier:
         self.intent = intent
         self.journal = journal
         self.clock = clock
+        self._reference: Envelope | None = None
+
+    def reference(self) -> Envelope | None:
+        core = self.trust.core
+        if isinstance(self.trust.roster, AdjudicatedRoster) and core.commit_close <= self.clock() < core.reveal_close:
+            return self._reference
+        return None
 
     def receive(self, channel: Channel, message: Envelope, evidence: Envelope | None = None) -> Receipt:
         if channel is Channel.COMMIT:
@@ -34,10 +41,22 @@ class RoundVerifier:
         elif channel is Channel.REFERENCE:
             data = self.trust.verify(message, ReferenceResult, issuer=self.trust.roster.reference)
             self._verify_evidence(evidence, data.evidence_id, self.trust.roster.reference_workflow)
+        elif channel is Channel.CHALLENGE:
+            require(isinstance(self.trust.roster, AdjudicatedRoster), "CHALLENGE_NOT_ENABLED")
+            data = self.trust.verify(message, ReferenceChallenge)
+            require(message.issuer == self.trust.roster.seat(data.seat_id).participant, "WRONG_PARTICIPANT")
+        elif channel is Channel.ARBITRATION:
+            roster = self.trust.roster
+            require(isinstance(roster, AdjudicatedRoster), "ARBITRATION_NOT_ENABLED")
+            data = self.trust.verify(message, ReferenceResult, issuer=roster.arbiter)
+            self._verify_evidence(evidence, data.evidence_id, roster.arbiter_workflow)
         else:
             raise ProtocolError("UNKNOWN_CHANNEL")
         require(data.intent_id == self.intent.id, "FOREIGN_INTENT")
-        return self.journal.submit(channel, message, evidence)
+        receipt = self.journal.submit(channel, message, evidence)
+        if channel is Channel.REFERENCE:
+            self._reference = message
+        return receipt
 
     def _verify_evidence(self, evidence: Envelope | None, identifier: str, workflow: str) -> None:
         require(evidence is not None and evidence.id == identifier, "WRONG_BUILD_EVIDENCE_ID")

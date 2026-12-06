@@ -44,6 +44,7 @@ mona recall --profile ops.toml --inventory inventory --csv
 - The optional registry verifier checks cached PyPI attestations against a separately pinned GitHub publisher identity. A missing required proof does not become an allow.
 - `mona weights` proposes equal weights for qualifying groups. Observation reconstructs the proposal from the signed report and original finalized block, then checks application events and the exact weight row at a later finalized block. **Neither command signs or submits transactions.** See the [subnet runbook](docs/subnet.md) for chain configuration and evidence collection.
 - `mona-witness` and `mona-validator` run the signed protocol over loopback by default. The [same-host acceptance run](evidence/neuron-local.jsonl) matched all 20 expected release decisions with real isolated builds and four process restarts after `SIGKILL`. The validator has an opt-in SDK path for public testnet submission. This local acceptance run made no chain writes.
+- Versioned incentive rounds add [timeliness, reliability and reference challenges](docs/incentive-mechanism.md). `mona simulate` runs signed synthetic rounds; the incentive redesign has not been demonstrated on testnet.
 
 ## Public Testnet
 

@@ -16,6 +16,8 @@ class Channel(StrEnum):
     CANDIDATE = "candidate"
     REVEAL = "reveal"
     REFERENCE = "reference"
+    CHALLENGE = "challenge"
+    ARBITRATION = "arbitration"
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,7 +100,8 @@ class RoundJournal:
 
     def submit(self, channel: Channel, message: Envelope, evidence: Envelope | None = None) -> Receipt:
         require(isinstance(channel, Channel), "UNKNOWN_CHANNEL")
-        require((evidence is not None) == (channel in (Channel.REVEAL, Channel.REFERENCE)), "WRONG_EVIDENCE_SHAPE")
+        require((evidence is not None) == (channel in (Channel.REVEAL, Channel.REFERENCE, Channel.ARBITRATION)),
+                "WRONG_EVIDENCE_SHAPE")
         with self._timed() as (connection, now, frozen_at):
             identity = (channel, message.id, evidence.id if evidence else "")
             previous = connection.execute("SELECT received_at FROM receipts "

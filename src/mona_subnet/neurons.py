@@ -19,11 +19,11 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 from .build_runner import BuildSpec, isolated_build
 from .incentives import ArchivedRound, HORIZON, feed_key
 from .journal import Channel, RoundJournal
-from .protocol import BuildEvidence, IncentiveIntent, ReleaseCore
+from .protocol import BuildEvidence, IncentiveIntent, ReferenceChallenge, ReferenceResult, ReleaseCore, WitnessReveal
 from .round_runtime import RoundVerifier, WitnessRound
 from .round_transport import RoundClient, RoundServer, TransportUnavailable
 from .scoring import QUORUM, QuorumReport, verify_report
-from .trust import PinnedRoundTrust, Roster
+from .trust import AdjudicatedRoster, PinnedRoundTrust, decode_roster
 from .wire import Envelope, ProtocolError, canonical, decode_record, hex_bytes, identifier, require, sign
 from .worker import persist_once
 
@@ -69,7 +69,7 @@ class RoundPlan:
     @classmethod
     def read(cls, directory: Path) -> RoundPlan:
         core = decode_record(ReleaseCore, read_document(directory / "core.json"))
-        roster = decode_record(Roster, read_document(directory / "roster.json"))
+        roster = decode_roster(read_document(directory / "roster.json"))
         raw = json.loads(read_document(directory / "keys.json"))
         require(type(raw) is dict, "INVALID_ROUND_KEYS")
         keys = {}
@@ -92,10 +92,10 @@ def _state(root: Path, name: str) -> Path:
 def witness_round(endpoint: RoundClient, plan: RoundPlan, intent: Envelope, seat_id: str, state: Path,
                   *, clock: Clock, signer: Signer, build_timeout: float) -> None:
     trust, core = plan.trust, plan.trust.core
-    trust.intent(intent)
+    release = trust.intent(intent)
     seat = trust.roster.seat(seat_id)
     path = _state(state, intent.id)
-    if not core.frozen_at <= clock() < core.reveal_close or (path / "revealed").exists():
+    if not core.frozen_at <= clock() < core.reveal_close or (path / "challenge-complete").exists():
         return
     witness = WitnessRound(trust, intent, seat_id, path / "opening.json", clock)
     if clock() < core.commit_close:
@@ -118,9 +118,23 @@ def witness_round(endpoint: RoundClient, plan: RoundPlan, intent: Envelope, seat
         endpoint.send(Channel.COMMIT, commitment)
         persist_once(path / "committed", commitment.id.encode("ascii"))
     elif witness.spool.exists():
+        revealed = path / "revealed"
+        if revealed.exists() and not isinstance(release, IncentiveIntent):
+            return
         opening, evidence = witness.reveal()
-        endpoint.send(Channel.REVEAL, opening, evidence)
-        persist_once(path / "revealed", opening.id.encode("ascii"))
+        if not revealed.exists():
+            endpoint.send(Channel.REVEAL, opening, evidence)
+            persist_once(revealed, opening.id.encode("ascii"))
+        if not isinstance(release, IncentiveIntent) or (reference := endpoint.reference()) is None:
+            return
+        provisional = trust.verify(reference, ReferenceResult, issuer=trust.roster.reference)
+        require(provisional.intent_id == intent.id, "FOREIGN_REFERENCE")
+        output = trust.verify(opening, WitnessReveal, issuer=seat.participant)
+        if provisional.rebuild_digest != output.rebuild_digest:
+            challenge = sign(ReferenceChallenge(intent.id, seat_id, reference.id, opening.id), seat.participant,
+                             signer(seat.participant, trust))
+            endpoint.send(Channel.CHALLENGE, challenge)
+        persist_once(path / "challenge-complete", reference.id.encode("ascii"))
 
 
 def validator_round(plan: RoundPlan, intent: Envelope, path: Path, *, port: int, clock: Clock,
@@ -136,12 +150,15 @@ def validator_round(plan: RoundPlan, intent: Envelope, path: Path, *, port: int,
             while clock() < core.reveal_close:
                 verifier.advance()
                 if clock() >= core.commit_close:
-                    for channel in (Channel.CANDIDATE, Channel.REFERENCE):
+                    channels = (Channel.CANDIDATE, Channel.REFERENCE)
+                    if isinstance(trust.roster, AdjudicatedRoster):
+                        channels += (Channel.ARBITRATION,)
+                    for channel in channels:
                         if channel in delivered:
                             continue
                         try:
                             message = plan.envelope(channel.value)
-                            evidence = plan.envelope("reference-evidence") if channel is Channel.REFERENCE else None
+                            evidence = plan.envelope(f"{channel.value}-evidence") if channel is not Channel.CANDIDATE else None
                         except FileNotFoundError:
                             continue
                         verifier.receive(channel, message, evidence)
