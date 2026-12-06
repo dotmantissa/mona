@@ -1,10 +1,12 @@
 from dataclasses import replace
 from hashlib import sha256
+from pathlib import Path
 from threading import Thread
 
 import pytest
 
 from mona_subnet.journal import Channel, RoundJournal
+from mona_subnet.build_runner import RECIPE, BuildSpec, SourceFile, isolated_build, toolchain_id
 from mona_subnet.protocol import WitnessCommit
 from mona_subnet.round_runtime import RoundVerifier, WitnessRound
 from mona_subnet.round_transport import RoundClient, RoundServer
@@ -93,3 +95,28 @@ def test_signed_http_transport_uses_a_fresh_local_connection(actors):
             serving.join(timeout=2)
     with pytest.raises(ProtocolError, match="INVALID_ROUND_ENDPOINT"):
         RoundClient("http://validator.example")
+
+
+def test_isolated_recipe_rejects_drift_before_launching_any_process(actors, tmp_path):
+    spec = BuildSpec((SourceFile("pyproject.toml", hashed("approved fixture")),), 1767225600)
+    core = replace(actors.trust.core, source_bundle=spec.source_bundle, recipe=RECIPE, build_inputs=spec.build_inputs)
+    with pytest.raises(ProtocolError, match="TOOLCHAIN_MISMATCH"):
+        isolated_build(spec, core, tmp_path, tmp_path, timeout=10, bubblewrap=Path("/does-not-exist"))
+    with pytest.raises(ProtocolError, match="UNSAFE_SOURCE_PATH"):
+        SourceFile("../escape", hashed("unsafe"))
+    assert toolchain_id() == toolchain_id()
+
+
+def test_isolated_recipe_refuses_nonstatic_hatch_configuration(actors, tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    workspace = tmp_path / "workspace"
+    source.mkdir()
+    workspace.mkdir()
+    config = Path("examples/rebuild-proof/pyproject.toml").read_bytes() + b"\n[tool.hatch.build.hooks.custom]\n"
+    (source / "pyproject.toml").write_bytes(config)
+    spec = BuildSpec((SourceFile("pyproject.toml", sha256(config).hexdigest()),), 1767225600)
+    core = replace(actors.trust.core, source_bundle=spec.source_bundle, recipe=RECIPE, build_inputs=spec.build_inputs,
+                   toolchain=toolchain_id())
+    monkeypatch.setattr("mona_subnet.build_runner.subprocess.run", lambda *args, **kwargs: pytest.fail("sandbox launched"))
+    with pytest.raises(ProtocolError, match="UNSUPPORTED_BUILD_CONFIGURATION"):
+        isolated_build(spec, core, source, workspace, timeout=10)
