@@ -43,6 +43,7 @@ mona recall --profile ops.toml --inventory inventory --csv
 - `LOCAL_PIN` uses explicitly enrolled publisher, operator, witness, workflow and validator keys. With the optional chain client, `CHAIN_VERIFIED` also requires a fresh finalized subnet registration and owner-signed policy binding at the configured RPC. The RPC is trusted for finalized state; this is not a light client.
 - The optional registry verifier checks cached PyPI attestations against a separately pinned GitHub publisher identity. A missing required proof does not become an allow.
 - `mona weights` proposes equal weights for qualifying groups. Observation reconstructs the proposal from the signed report and original finalized block, then checks application events and the exact weight row at a later finalized block. **Neither command signs or submits transactions.** See the [subnet runbook](docs/subnet.md) for chain configuration and evidence collection.
+- `mona-witness` and `mona-validator` run the signed protocol over loopback by default. The [same-host acceptance run](evidence/neuron-local.jsonl) matched all 20 expected release decisions with real isolated builds and four process restarts after `SIGKILL`. The validator has an opt-in SDK path for public testnet submission. This local acceptance run made no chain writes.
 
 ## Public Testnet
 
