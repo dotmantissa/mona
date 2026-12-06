@@ -92,6 +92,8 @@ def owned_services(tmp_path, actors):
         (service / "pyproject.toml").write_text(source_config, encoding="utf-8")
         workspace = tmp_path / revision
         artifact = build(service, workspace, seed=19, alternate=alternate)
+        rebuilt = build(service, workspace / "reference", seed=37)
+        assert rebuilt == (reference or artifact)
         filename = next((workspace / "dist").glob("*.whl")).name
         root = tmp_path / alias
         adapter = adapters.setdefault(alias, LocalProcess(root))
@@ -106,13 +108,15 @@ def owned_services(tmp_path, actors):
         local = replace(actors, trust=trust, path=workspace / "round.sqlite", clock=Clock())
         intent, opening, journal = local.round(artifact)
         for seat in ("alpha", "bravo"):
-            journal.submit(Channel.COMMIT, local.commit(intent, seat, artifact=reference or artifact))
+            witnessed = build(service, workspace / seat, seed=59 if seat == "alpha" else 73)
+            assert witnessed == rebuilt
+            journal.submit(Channel.COMMIT, local.commit(intent, seat, artifact=witnessed))
         local.clock.now = 200
         journal.freeze_commits()
         journal.submit(Channel.CANDIDATE, opening)
         for seat in ("alpha", "bravo"):
-            journal.submit(Channel.REVEAL, *local.reveal(intent, seat, artifact=reference or artifact))
-        journal.submit(Channel.REFERENCE, *local.reference(intent, artifact=reference or artifact))
+            journal.submit(Channel.REVEAL, *local.reveal(intent, seat, artifact=rebuilt))
+        journal.submit(Channel.REFERENCE, *local.reference(intent, artifact=rebuilt))
         local.clock.now = 300
         report = local.sign(score(trust, intent, journal.snapshot()), "validator")
         passport = local.sign(ReleasePassport(intent.id, policy.id, plan.id, plan.app.sha256, 480), "publisher")
@@ -230,6 +234,31 @@ def test_passport_binds_exact_plan_and_rollbacks_stay_blocked(owned_services):
     assert not Path(operator.deployment.root).exists()
 
 
+def test_running_service_is_unchanged_when_replacement_evidence_is_unusable(owned_services):
+    setup, feed, sign_bundle = owned_services
+    primary, known, source, _ = setup("validator-a", "0.0.9", "active")
+    assert primary.upgrade(known, source, health_wait=5).observation.status == Status.ACTIVE
+    candidate, plan, incoming, evidence = setup("validator-a", "0.1.0", "replacement", policy_version=2)
+    original = evidence[0]
+    root = Path(candidate.deployment.root)
+    pointer = release_pointer(root)
+    pid = primary.adapter.process.pid
+    history = primary.state.entries("fleet", "validator-a")
+    for altered, outcome, reason in (
+        (replace(original, report=None), Outcome.UNKNOWN, "REPORT_MISSING"),
+        (replace(original, passport=None), Outcome.UNKNOWN, "PASSPORT_MISSING"),
+    ):
+        evidence[0] = altered
+        decision = candidate.upgrade(plan, incoming).decision
+        assert (decision.outcome, decision.reason) == (outcome, reason)
+    evidence[0] = original
+    feed[0] = sign_bundle(2, expiry=300)
+    assert candidate.upgrade(plan, incoming).decision.outcome == Outcome.UNKNOWN
+    assert release_pointer(root) == pointer and primary.adapter.process.pid == pid
+    assert primary.adapter.restarts == 1 and primary.adapter.healthy(pointer)
+    assert primary.state.entries("fleet", "validator-a") == history
+
+
 @pytest.mark.skipif(not os.getenv("MONA_TEST_PM2"), reason="requires an explicitly installed PM2 executable")
 def test_pm2_launcher_and_health_against_owned_service(owned_services, tmp_path, monkeypatch):
     setup, _, _ = owned_services
@@ -238,7 +267,7 @@ def test_pm2_launcher_and_health_against_owned_service(owned_services, tmp_path,
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
-    operator, plan, incoming, _ = setup("validator-a", "0.1.0", "pm2", pm2=executable, port=port)
+    operator, plan, incoming, evidence = setup("validator-a", "0.1.0", "pm2", pm2=executable, port=port)
     monkeypatch.setenv("MONA_TEST_PORT", str(port))
     monkeypatch.setenv("PYTHONPATH", str(Path(__file__).parents[1] / "src"))
     operator.adapter = PM2Adapter(operator.deployment)
@@ -254,6 +283,13 @@ def test_pm2_launcher_and_health_against_owned_service(owned_services, tmp_path,
         pm2("start", str(script), "--name", operator.deployment.process, "--interpreter", "none", "--no-autorestart")
         result = operator.upgrade(plan, incoming, health_wait=10)
         assert result.observation.status == Status.ACTIVE, result
-        assert operator.adapter.healthy(release_pointer(Path(operator.deployment.root)))
+        root = Path(operator.deployment.root)
+        release = release_pointer(root)
+        ready = root / "releases" / release / "ready"
+        active = json.loads(ready.read_text())
+        evidence[0] = replace(evidence[0], report=None)
+        assert operator.upgrade(plan, incoming).decision.reason == "REPORT_MISSING"
+        assert release_pointer(root) == release and json.loads(ready.read_text()) == active
+        assert operator.adapter.healthy(release)
     finally:
         pm2("kill", check=False)
