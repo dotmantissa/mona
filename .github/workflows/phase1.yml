@@ -1,0 +1,24 @@
+name: Phase 1 protocol
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.12.12'
+      - name: Install hash-locked wheels
+        run: python -m pip --isolated install --only-binary=:all: --require-hashes -r requirements-phase1.txt
+      - name: Verify journal, scoring, verdicts and real fixture digests
+        run: python -m pytest -q
+      - name: Verify package builds
+        run: python -m pip --isolated wheel --no-build-isolation --no-deps --wheel-dir dist .

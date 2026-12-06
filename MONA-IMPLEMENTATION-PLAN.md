@@ -4,6 +4,8 @@
 
 **Status, December 6, 2026:** Build specification plus an isolated benign wheel fixture. No deployed Mona application. See [the ecosystem roadmap](MONA-ROADMAP.md) for source-backed gaps and alternatives. Assume one developer, one opt-in deployment integration, Linux x86-64 and Python 3.12 for the first supported target. Reconfirm target compatibility with the pilot operator before locking it. Do not assume a pilot, publisher authorization, test TAO, or production access already exists.
 
+**Implementation update:** Phase 1 is implemented as a local, fixture-only protocol. See [the README](README.md) for the acceptance suite and limits. Phase 2 operator enforcement and subsequent live milestones remain unverified.
+
 ## 0. Start here in the next session
 
 1. Read the local recovery checklist (`TASKS.md`, if present) and this plan. Use [Release Witnesses](MONA-RELEASE-WITNESSES.md) for the rationale and judging comparison. **Do not implement the original public-alert scoring design.** Advisories remain inputs to local policy and recall, not a miner reward mechanism.

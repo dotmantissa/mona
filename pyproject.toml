@@ -10,7 +10,7 @@ requires-python = ">=3.12,<3.13"
 dependencies = ["cryptography==51.0.1", "packaging==24.2"]
 
 [project.optional-dependencies]
-test = ["pytest==9.2.0"]
+test = ["hatchling==1.27.0", "pytest==9.2.0"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/mona_subnet"]
