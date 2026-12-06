@@ -10,6 +10,7 @@ from .wire import Envelope, ProtocolError, canonical, digest, framed_hash, hex_b
 
 DEFAULTABLE_WEIGHT_PARAMETERS = frozenset({
     "MinAllowedWeights", "MaxWeightsLimit", "WeightsVersionKey", "CommitRevealWeightsEnabled",
+    "WeightsSetRateLimit", "RevealPeriodEpochs", "CommitRevealWeightsVersion",
 })
 
 
@@ -56,6 +57,9 @@ class SubstrateReader:
 
     def block_hash(self, height: int) -> str:
         return self._rpc("chain_getBlockHash", [height]).removeprefix("0x")
+
+    def extrinsics(self, block: str) -> list[str]:
+        return self._rpc("chain_getBlock", [f"0x{block}"])["block"]["extrinsics"]
 
     def events(self, block: str) -> tuple[RuntimeEvent, ...]:
         records = (record.value for record in self.rpc.get_events(block_hash=f"0x{block}"))

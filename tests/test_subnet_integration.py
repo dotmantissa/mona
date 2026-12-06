@@ -1,4 +1,5 @@
 from dataclasses import asdict, replace
+from hashlib import blake2b
 
 import pytest
 
@@ -7,6 +8,7 @@ from mona_subnet.chain import (
     observe_weights, propose_weights, verify_binding,
 )
 from mona_subnet.experiment import Case, Design, Study, Trial, compare
+from mona_subnet.neuron_chain import ChainEnrollment, Submission, begin_submission, reconcile_submission
 from mona_subnet.protocol import WitnessCommit, WitnessReveal
 from mona_subnet.scoring import score
 from mona_subnet.wire import ProtocolError, canonical, decode_record, framed_hash
@@ -106,6 +108,57 @@ def weight_round(actors):
     intent, journal = complete(actors, ALTERNATE)
     report = score(actors.trust, intent, close(actors, journal))
     return reader, actors, intent, report, {"alpha": "witness-1", "bravo": "witness-2"}
+
+
+def test_neuron_reconciliation_waits_for_exact_finalized_application(weight_round, tmp_path, monkeypatch):
+    reader, actors, intent, report, seats = weight_round
+    monkeypatch.setattr("mona_subnet.neuron_chain.GENESIS", reader.genesis_hash)
+    signed = actors.sign(report, "validator")
+    enrollment = ChainEnrollment("validator-hotkey", tuple(seats.items()))
+    reader.set("LastUpdate", [0, 0, 0])
+    reader.set("WeightsSetRateLimit", 100)
+    reader.set("LastEpochBlock", 0)
+    reader.set("Tempo", 360)
+    reader.set("RevealPeriodEpochs", 1)
+    reader.cells["SubtensorModule", "CommitRevealWeightsVersion", ()] = 4
+    payload = b"fixture signed extrinsic"
+    extrinsic = blake2b(payload, digest_size=32).hexdigest()
+    ciphertext = hashed("fixture ciphertext")
+
+    async def interrupted(proposal, path, reveal_version, clock):
+        assert (proposal.uids, proposal.weights, reveal_version) == ((1, 2), (65535, 65535), 4)
+        path.write_bytes(canonical(asdict(Submission(proposal, extrinsic, ciphertext, 34581971))))
+        raise TimeoutError
+
+    monkeypatch.setattr("mona_subnet.neuron_chain._submit", interrupted)
+    with pytest.raises(TimeoutError):
+        begin_submission(reader, actors.trust, intent, signed, enrollment, tmp_path, actors.clock)
+    assert begin_submission(reader, actors.trust, intent, signed, enrollment, tmp_path, actors.clock) == "ALREADY_ATTEMPTED"
+
+    def reconcile():
+        return reconcile_submission(reader, actors.trust, intent, signed, enrollment, tmp_path, actors.clock)
+
+    assert reconcile() == "AWAITING_FINALIZED_INCLUSION"
+    reader.advance()
+    actors.clock.now = 312
+    reader.extrinsics = lambda block: [f"0x{payload.hex()}"]
+    reader.block_events = (RuntimeEvent("SubtensorModule", "TimelockedWeightsCommitted",
+                                       (enrollment.validator, 1, f"0x{ciphertext}", 34581971), 0),
+                           RuntimeEvent("System", "ExtrinsicSuccess", (), 0))
+    reader.set("LastUpdate", [91, 0, 0])
+    assert reconcile() == "AWAITING_FINALIZED_APPLICATION"
+    assert not (tmp_path / "application.json").exists()
+    reader.advance(324_000)
+    actors.clock.now = 324
+    reader.set("Weights", [(1, 65535), (2, 65535)], 0)
+    reader.block_events = (RuntimeEvent("SubtensorModule", "WeightsSet", (1, 0), None),
+                           RuntimeEvent("SubtensorModule", "TimelockedWeightsRevealed", (1, enrollment.validator), None))
+    reader.set("LastUpdate", [92, 0, 0])
+    with pytest.raises(ProtocolError, match="WEIGHT_APPLICATION_NOT_ATTRIBUTABLE"):
+        reconcile()
+    reader.set("LastUpdate", [91, 0, 0])
+    assert reconcile() == "APPLIED"
+    assert (tmp_path / "application.json").exists()
 
 
 def test_equal_credit_weights_are_bound_to_roster_and_finalized_state(weight_round):

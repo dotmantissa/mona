@@ -19,6 +19,7 @@ mona-validator = "mona_subnet.neurons:validator_main"
 test = ["hatchling==1.27.0", "pytest==9.2.0"]
 chain = ["substrate-interface==1.9.0"]
 witness = ["hatchling==1.27.0"]
+validator = ["substrate-interface==1.9.0", "bittensor==11.3.8", "bittensor-core==0.1.15"]
 registry = ["pypi-attestations==0.0.32"]
 
 [tool.hatch.build.targets.wheel]

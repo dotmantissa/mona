@@ -11,6 +11,7 @@ import sqlite3
 import stat
 import sys
 from tempfile import TemporaryDirectory
+from threading import Event, Thread
 import time
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
@@ -129,21 +130,22 @@ def validator_round(plan: RoundPlan, intent: Envelope, path: Path, *, port: int,
     journal = RoundJournal(path / "journal.sqlite3", intent, trust, clock)
     verifier = RoundVerifier(trust, intent, journal, clock)
     delivered: set[Channel] = set()
-    with RoundServer(verifier, port) as server:
-        while clock() < core.reveal_close:
-            verifier.advance()
-            if clock() >= core.commit_close:
-                for channel in (Channel.CANDIDATE, Channel.REFERENCE):
-                    if channel in delivered:
-                        continue
-                    try:
-                        message = plan.envelope(channel.value)
-                        evidence = plan.envelope("reference-evidence") if channel is Channel.REFERENCE else None
-                    except FileNotFoundError:
-                        continue
-                    verifier.receive(channel, message, evidence)
-                    delivered.add(channel)
-            server.handle_request()
+    if clock() < core.reveal_close:
+        with RoundServer(verifier, port) as server:
+            while clock() < core.reveal_close:
+                verifier.advance()
+                if clock() >= core.commit_close:
+                    for channel in (Channel.CANDIDATE, Channel.REFERENCE):
+                        if channel in delivered:
+                            continue
+                        try:
+                            message = plan.envelope(channel.value)
+                            evidence = plan.envelope("reference-evidence") if channel is Channel.REFERENCE else None
+                        except FileNotFoundError:
+                            continue
+                        verifier.receive(channel, message, evidence)
+                        delivered.add(channel)
+                server.handle_request()
     return verifier.finalize(path / "report.json", signer(trust.roster.validator, trust))
 
 
@@ -171,6 +173,50 @@ def _exclusive(state: Path) -> int:
         os.close(descriptor)
         raise ProtocolError("NEURON_STATE_IN_USE") from None
     return descriptor
+
+
+def _chain_loop(inbox: Path, state: Path, stop: Event) -> None:
+    from .chain import SubstrateReader
+    from .neuron_chain import ChainEnrollment, TESTNET, begin_submission, reconcile_submission
+
+    last: dict[str, str] = {}
+    backoff = 6
+    while not stop.is_set():
+        pending = []
+        for path in state.iterdir():
+            if not (path / "report.json").is_file() or (path / "application.json").exists() or (path / "rejected.json").exists():
+                continue
+            active = (path / "submission.json").exists()
+            if active or (inbox / path.name / "chain.json").is_file():
+                pending.append((not active, path))
+        for not_active, path in sorted(pending):
+            if stop.is_set():
+                return
+            try:
+                plan = RoundPlan.read(inbox / path.name)
+                enrollment = decode_record(ChainEnrollment, read_document(plan.input / "chain.json"))
+                intent = plan.envelope("intent")
+                report = Envelope.from_bytes(read_document(path / "report.json"))
+                verified = plan.trust.verify(report, QuorumReport, issuer=plan.trust.roster.validator)
+                if not_active and (not verified.credits or epoch_seconds() >= verified.expires_at):
+                    continue
+                reader = SubstrateReader(TESTNET)
+                try:
+                    function = begin_submission if not_active else reconcile_submission
+                    result = function(reader, plan.trust, intent, report, enrollment, path, epoch_seconds)
+                finally:
+                    reader.close()
+            except Exception as error:
+                result = str(error) if isinstance(error, ProtocolError) else type(error).__name__
+                backoff = min(backoff * 2, 60)
+            else:
+                backoff = 6
+            if last.get(path.name) != result:
+                _emit("chain_status", intent_id=path.name, status=result)
+                last[path.name] = result
+            if not not_active or (path / "submission.json").exists():
+                break
+        stop.wait(backoff)
 
 
 def witness_main(argv: list[str] | None = None) -> int:
@@ -222,12 +268,17 @@ def validator_main(argv: list[str] | None = None) -> int:
     parser.add_argument("--inbox", type=Path, required=True)
     parser.add_argument("--state", type=Path, required=True)
     parser.add_argument("--port", type=int, default=8787)
+    parser.add_argument("--submit-testnet", action="store_true")
     args = parser.parse_args(argv)
     try:
         require(0 < args.port <= 65535, "INVALID_ROUND_PORT")
         require(args.inbox.is_dir(), "ROUND_INBOX_MISSING")
         lock = _exclusive(args.state)
+        stop = Event()
+        worker = Thread(target=_chain_loop, args=(args.inbox, args.state, stop)) if args.submit_testnet else None
         try:
+            if worker:
+                worker.start()
             while True:
                 pending = []
                 for item in args.inbox.iterdir():
@@ -259,6 +310,9 @@ def validator_main(argv: list[str] | None = None) -> int:
                     _emit("round_completed", **result)
                 time.sleep(0.25)
         finally:
+            stop.set()
+            if worker:
+                worker.join()
             os.close(lock)
     except KeyboardInterrupt:
         return 0
