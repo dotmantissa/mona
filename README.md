@@ -22,7 +22,7 @@ base_python=$(realpath "$(command -v python3.12)")
 .venv/bin/mona --help
 ```
 
-The suite rebuilds an owned wheel and a different artifact with the same version. The operator tests promote a matching wheel, hold the alternate without changing a second service’s PID or release pointer, reconcile an interrupted activation, and reject a revoked artifact despite the previous allow. The [PM2 smoke test](docs/operator.md#pm2-smoke-test) is optional.
+The operator suite builds the publisher, two witnesses, and reference in separate same-host build trees. It promotes a matching wheel, holds a same-version alternate, rejects missing or stale evidence without changing a running service’s PID or release pointer, reconciles an interrupted activation, and blocks a revoked artifact despite a previous allow. Use the optional [PM2 smoke test](docs/operator.md#pm2-smoke-test) to exercise the actual process manager and HTTP health check.
 
 ## Operator Commands
 
@@ -42,6 +42,13 @@ mona recall --profile ops.toml --inventory inventory --csv
 
 - `LOCAL_PIN` uses explicitly enrolled publisher, operator, witness, workflow and validator keys. With the optional chain client, `CHAIN_VERIFIED` also requires a fresh finalized subnet registration and owner-signed policy binding at the configured RPC. The RPC is trusted for finalized state; this is not a light client.
 - The optional registry verifier checks cached PyPI attestations against a separately pinned GitHub publisher identity. A missing required proof does not become an allow.
-- `mona weights` proposes equal weights for qualifying groups and compares them with later finalized storage. **It does not sign or submit chain transactions.** This repository does not include evidence of a live NetUID, independently operated witnesses, or an advantage over a matched centralized control. The [subnet runbook](docs/subnet.md) describes how to collect that evidence.
+- `mona weights` proposes equal weights for qualifying groups. Observation reconstructs the proposal from the signed report and original finalized block, then checks application events and the exact weight row at a later finalized block. **Neither command signs or submits transactions.** See the [subnet runbook](docs/subnet.md) for chain configuration and evidence collection.
+
+## Public Testnet
+
+Mona is running on **Bittensor public testnet, NetUID `677`**. The subnet registered at finalized block `8,600,175` and [activated at block `8,600,179`](https://polkadot.js.org/apps/?rpc=wss%3A%2F%2Ftest.finney.opentensor.ai%3A443#/explorer/query/0xe81143896b3e50883cf70c312d2b205cd2ea2a4202f4a5e5c74faaf1383dd7d7).
+
+- **Owned acceptance:** Witness hotkeys registered as UIDs `1` and `2`. A same-host rebuild round produced two signed qualifying groups, passed the live owner-policy check, and proposed `65,535` for each UID. The [timelocked commitment finalized at block `8,600,309`](https://polkadot.js.org/apps/?rpc=wss%3A%2F%2Ftest.finney.opentensor.ai%3A443#/explorer/query/0x0a5824ed2614a09a3cfcfed8b55daf8c03109942892b0ccf5499209bf0109a8b) for validator UID `0`. The queue entry is verified; automatic reveal and finalized weight application are not yet verified.
+- **Not established:** Independently administered witnesses, a production release pilot, or a benefit over centralized scheduling. The matched same-host comparison produced `10/12` timely qualifying quorums in each arm, with zero false approvals in either arm.
 
 Operator code lives in `src/mona`; protocol, scoring, chain reads and comparison code live in `src/mona_subnet`. See [design and verification gates](docs/implementation-plan.md) and the [owned wheel fixture](examples/rebuild-proof/README.md).
