@@ -17,11 +17,12 @@ import time
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 from .build_runner import BuildSpec, isolated_build
+from .incentives import ArchivedRound, HORIZON, feed_key
 from .journal import Channel, RoundJournal
-from .protocol import BuildEvidence, ReleaseCore
+from .protocol import BuildEvidence, IncentiveIntent, ReleaseCore
 from .round_runtime import RoundVerifier, WitnessRound
 from .round_transport import RoundClient, RoundServer, TransportUnavailable
-from .scoring import QUORUM, QuorumReport
+from .scoring import QUORUM, QuorumReport, verify_report
 from .trust import PinnedRoundTrust, Roster
 from .wire import Envelope, ProtocolError, canonical, decode_record, hex_bytes, identifier, require, sign
 from .worker import persist_once
@@ -175,6 +176,25 @@ def _exclusive(state: Path) -> int:
     return descriptor
 
 
+def _archived_rounds(inbox: Path, state: Path, trust: PinnedRoundTrust, envelope: Envelope) -> tuple[ArchivedRound, ...]:
+    intent = trust.intent(envelope)
+    if not isinstance(intent, IncentiveIntent):
+        return ()
+    history = []
+    for report in sorted(state.glob("*/report.json")):
+        if report.parent.name == envelope.id:
+            continue
+        plan = RoundPlan.read(inbox / report.parent.name)
+        if feed_key(plan.trust.core) != feed_key(intent.core) or plan.trust.core.frozen_at > intent.core.frozen_at:
+            continue
+        signed = plan.envelope("intent")
+        previous = plan.trust.intent(signed)
+        if not isinstance(previous, IncentiveIntent) or intent.slot - previous.slot > HORIZON:
+            continue
+        history.append(ArchivedRound(signed, Envelope.from_bytes(read_document(report))))
+    return tuple(history)
+
+
 def _chain_loop(inbox: Path, state: Path, stop: Event) -> None:
     from .chain import SubstrateReader
     from .neuron_chain import ChainEnrollment, TESTNET, begin_submission, reconcile_submission
@@ -197,13 +217,17 @@ def _chain_loop(inbox: Path, state: Path, stop: Event) -> None:
                 enrollment = decode_record(ChainEnrollment, read_document(plan.input / "chain.json"))
                 intent = plan.envelope("intent")
                 report = Envelope.from_bytes(read_document(path / "report.json"))
-                verified = plan.trust.verify(report, QuorumReport, issuer=plan.trust.roster.validator)
+                verified = verify_report(plan.trust, intent, report)
                 if not_active and (not verified.credits or epoch_seconds() >= verified.expires_at):
                     continue
                 reader = SubstrateReader(TESTNET)
                 try:
-                    function = begin_submission if not_active else reconcile_submission
-                    result = function(reader, plan.trust, intent, report, enrollment, path, epoch_seconds)
+                    arguments = (reader, plan.trust, intent, report, enrollment, path, epoch_seconds)
+                    if not_active:
+                        history = () if (path / "history.json").exists() else _archived_rounds(inbox, state, plan.trust, intent)
+                        result = begin_submission(*arguments, history=history)
+                    else:
+                        result = reconcile_submission(*arguments)
                 finally:
                     reader.close()
             except Exception as error:
@@ -303,7 +327,7 @@ def validator_main(argv: list[str] | None = None) -> int:
                         _emit("validator_deferred", intent_id=intent_id, reason=type(error).__name__)
                         continue
                     else:
-                        verified = plan.trust.verify(report, QuorumReport, issuer=plan.trust.roster.validator)
+                        verified = verify_report(plan.trust, intent, report)
                         result = {"intent_id": intent_id, "report_id": report.id, "signal": release_signal(verified),
                                   "reason": verified.reason, "groups": verified.quorum_count}
                     persist_once(path / "completed", canonical(result))

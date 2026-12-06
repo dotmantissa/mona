@@ -9,7 +9,9 @@ import os
 from pathlib import Path
 
 from .chain import SubstrateReader, WeightProposal, finalized_subnet, observe_report_weights, propose_weights
-from .scoring import QuorumReport
+from .incentives import ArchivedRound
+from .protocol import IncentiveIntent
+from .scoring import verify_report
 from .wire import Envelope, ProtocolError, canonical, decode_record, hex_bytes, identifier, require
 from .worker import persist_once
 
@@ -120,17 +122,20 @@ async def _submit(proposal: WeightProposal, path: Path, reveal_version: int, clo
 
 
 def begin_submission(reader, trust, intent: Envelope, report: Envelope, enrollment: ChainEnrollment,
-                     state: Path, clock) -> str:
+                     state: Path, clock, *, history: tuple[ArchivedRound, ...] = ()) -> str:
     if (state / "submission.json").exists():
         return "ALREADY_ATTEMPTED"
-    verified = trust.verify(report, QuorumReport, issuer=trust.roster.validator)
+    verified = verify_report(trust, intent, report)
     if not verified.credits:
         return "NO_ELIGIBLE_WEIGHTS"
     if clock() >= verified.expires_at:
         return "WEIGHT_REPORT_EXPIRED"
     require(trust.core.subnet.genesis == GENESIS, "TESTNET_ONLY")
+    archive = state / "history.json"
+    if archive.exists():
+        history = decode_record(tuple[ArchivedRound, ...], archive.read_bytes())
     proposal = propose_weights(reader, trust, intent, report, enrollment.validator, dict(enrollment.seats),
-                               now=clock(), max_age=MAX_HEAD_AGE)
+                               now=clock(), max_age=MAX_HEAD_AGE, history=history)
     block, netuid = proposal.observed_block, proposal.subnet.netuid
     def read(name, *keys):
         return reader.value("SubtensorModule", name, keys, block)
@@ -150,6 +155,8 @@ def begin_submission(reader, trust, intent: Envelope, report: Envelope, enrollme
         require(reveal_version == 4, "UNSUPPORTED_COMMIT_REVEAL_VERSION")
         tempo, delay = read("Tempo", netuid), read("RevealPeriodEpochs", netuid)
         require(type(tempo) is int and tempo > 0 and type(delay) is int and delay > 0, "CHAIN_REVEAL_SCHEDULE_UNAVAILABLE")
+    if trust.intent(intent).wire_type == IncentiveIntent.wire_type and not archive.exists():
+        persist_once(archive, canonical([asdict(entry) for entry in history]))
     asyncio.run(asyncio.wait_for(_submit(proposal, state / "submission.json", reveal_version, clock), 75))
     return "SUBMITTED_AWAITING_FINALIZED_EVIDENCE"
 
@@ -164,6 +171,8 @@ def reconcile_submission(reader, trust, intent: Envelope, report: Envelope, enro
     proposal = record.proposal
     require((proposal.subnet, proposal.validator_hotkey, proposal.intent_id, proposal.report_id)
             == (trust.core.subnet, enrollment.validator, intent.id, report.id), "FOREIGN_WEIGHT_SUBMISSION")
+    history = (decode_record(tuple[ArchivedRound, ...], (state / "history.json").read_bytes())
+               if trust.intent(intent).wire_type == IncentiveIntent.wire_type else ())
     head = finalized_subnet(reader, proposal.subnet, clock(), MAX_HEAD_AGE)
     inclusion = state / "inclusion.json"
     cursor = state / "scan-height"
@@ -204,7 +213,8 @@ def reconcile_submission(reader, trust, intent: Envelope, report: Envelope, enro
                         and event.name == "WeightsSet" and event.extrinsic == included["index"] for event in events),
                         "WEIGHT_APPLICATION_NOT_ATTRIBUTABLE")
             observed = observe_report_weights(reader, proposal, trust, intent, report, enrollment.validator,
-                                              dict(enrollment.seats), now=clock(), max_age=MAX_HEAD_AGE, block=block)
+                                              dict(enrollment.seats), now=clock(), max_age=MAX_HEAD_AGE, block=block,
+                                              history=history)
             persist_once(state / "application.json", canonical({"application": asdict(observed), "inclusion": included}))
             return "APPLIED"
         temporary = cursor.with_suffix(".next")

@@ -116,6 +116,12 @@ class Envelope:
     def id(self) -> str:
         return hashlib.sha256(self.to_bytes()).hexdigest()
 
+    @property
+    def kind(self) -> str:
+        wrapper = _parse(self.payload.encode("ascii"))
+        require(type(wrapper) is dict and type(wrapper.get("type")) is str, "BAD_PAYLOAD")
+        return wrapper["type"]
+
     def to_bytes(self) -> bytes:
         return canonical(asdict(self))
 

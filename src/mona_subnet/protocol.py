@@ -88,6 +88,16 @@ class ReleaseIntent(Message):
 
 
 @dataclass(frozen=True, slots=True)
+class IncentiveIntent(ReleaseIntent):
+    wire_type = "mona/incentive-release-intent"
+    slot: int
+
+    def __post_init__(self) -> None:
+        ReleaseIntent.__post_init__(self)
+        timestamp(self.slot)
+
+
+@dataclass(frozen=True, slots=True)
 class WitnessSeat:
     seat_id: str
     group: str

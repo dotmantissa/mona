@@ -4,7 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from mona_subnet.scoring import QuorumReport
+from mona_subnet.scoring import verify_report
 from mona_subnet.verdict import Decision, Outcome
 from mona_subnet.wire import Envelope, ProtocolError, require
 
@@ -109,7 +109,7 @@ class Operator:
             except ProtocolError as error:
                 return Upgrade(self._refuse(decision, error))
             prepare_release(release, plan.entrypoint)
-            report = self.gate.trust.verify(evidence.report, QuorumReport, issuer=self.gate.trust.roster.validator)
+            report = verify_report(self.gate.trust, evidence.intent, evidence.report)
             entry = Entry(release.name, Observation(self.gate.profile, self.deployment.alias, self.deployment.role, plan.id,
                                                     evidence.report.id, plan.artifacts, self.clock(), Status.STAGED.value,
                                                     active.observation.id if active else ""), report.accepted)

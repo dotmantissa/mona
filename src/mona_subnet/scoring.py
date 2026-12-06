@@ -5,13 +5,15 @@ from dataclasses import dataclass
 
 from .journal import Channel, Receipt, RoundSnapshot
 from .protocol import (
-    BuildEvidence, CandidateOpening, ReferenceResult, ReleaseCore, WitnessCommit, WitnessReveal,
+    BuildEvidence, CandidateOpening, IncentiveIntent, ReferenceResult, ReleaseCore, WitnessCommit, WitnessReveal,
     WitnessSeat, candidate_commitment, witness_commitment,
 )
 from .trust import PinnedRoundTrust
 from .wire import Envelope, Message, ProtocolError, digest, identifier, require, timestamp
 
 QUORUM = 2
+BASE_POINTS = 1000
+SPEED_POINTS = 200
 
 
 @dataclass(frozen=True, order=True, slots=True)
@@ -74,6 +76,45 @@ class QuorumReport(Message):
         return len(self.credits)
 
 
+@dataclass(frozen=True, order=True, slots=True)
+class GroupScore:
+    group: str
+    points: int
+
+    def __post_init__(self) -> None:
+        identifier(self.group)
+        require(type(self.points) is int and BASE_POINTS <= self.points <= BASE_POINTS + SPEED_POINTS,
+                "INVALID_ROUND_POINTS")
+
+
+@dataclass(frozen=True, slots=True)
+class IncentiveReport(QuorumReport):
+    wire_type = "mona/incentive-report"
+    slot: int
+    samples: tuple[GroupScore, ...]
+
+    def __post_init__(self) -> None:
+        QuorumReport.__post_init__(self)
+        timestamp(self.slot)
+        require(tuple(sample.group for sample in self.samples) == tuple(credit.group for credit in self.credits),
+                "UNBOUND_GROUP_SCORES")
+
+
+def verify_report(trust: PinnedRoundTrust, signed_intent: Envelope, envelope: Envelope) -> QuorumReport:
+    intent = trust.intent(signed_intent)
+    schema = IncentiveReport if isinstance(intent, IncentiveIntent) else QuorumReport
+    report = trust.verify(envelope, schema, issuer=trust.roster.validator)
+    require(report.intent_id == signed_intent.id, "REPORT_INTENT_MISMATCH")
+    if isinstance(intent, IncentiveIntent):
+        require(isinstance(report, IncentiveReport) and report.slot == intent.slot, "REPORT_SLOT_MISMATCH")
+    return report
+
+
+def timeliness_points(core: ReleaseCore, received_at: int) -> int:
+    require(core.frozen_at <= received_at < core.commit_close, "COMMIT_CLOSED")
+    return SPEED_POINTS * (core.commit_close - received_at) // (core.commit_close - core.frozen_at)
+
+
 def _build_evidence(trust: PinnedRoundTrust, core: ReleaseCore, receipt: Receipt, *, evidence_id: str,
                     intent_id: str, builder: str, workflow: str, rebuild_digest: str) -> BuildEvidence:
     envelope = receipt.evidence
@@ -105,6 +146,7 @@ def score(trust: PinnedRoundTrust, signed_intent: Envelope, snapshot: RoundSnaps
     rejected: set[Rejection] = set()
     expiry = core.expires_at
     bad_candidate_opening = False
+    commit_times: dict[str, int] = {}
 
     def accept(receipt: Receipt) -> None:
         accepted.add(receipt.message.id)
@@ -117,8 +159,13 @@ def score(trust: PinnedRoundTrust, signed_intent: Envelope, snapshot: RoundSnaps
     def finish(reason: str, *, candidate: str = "", reference: str = "",
                credits: tuple[Credit, ...] = ()) -> QuorumReport:
         reason = "BAD_CANDIDATE_OPENING" if bad_candidate_opening else reason
-        return QuorumReport(intent_id, candidate, reference, tuple(sorted(credits)), tuple(sorted(accepted)),
-                            tuple(sorted(rejected)), reason, now, expiry)
+        common = (intent_id, candidate, reference, tuple(sorted(credits)), tuple(sorted(accepted)),
+                  tuple(sorted(rejected)), reason, now, expiry)
+        if isinstance(intent, IncentiveIntent):
+            samples = tuple(GroupScore(credit.group, BASE_POINTS + timeliness_points(core, commit_times[credit.group]))
+                            for credit in sorted(credits))
+            return IncentiveReport(*common, intent.slot, samples)
+        return QuorumReport(*common)
 
     if not trust.candidate_embargoed:
         return finish("EMBARGO_UNVERIFIED")
@@ -149,6 +196,7 @@ def score(trust: PinnedRoundTrust, signed_intent: Envelope, snapshot: RoundSnaps
         receipt, message = next(iter(entries.values()))
         accept(receipt)
         eligible[group] = message
+        commit_times[group] = receipt.received_at
 
     openings: dict[str, tuple[Receipt, CandidateOpening]] = {}
     references: dict[str, tuple[Receipt, ReferenceResult, int]] = {}

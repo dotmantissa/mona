@@ -3,8 +3,9 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from typing import Protocol
 
-from .protocol import SubnetInstance
-from .scoring import QuorumReport
+from .incentives import ArchivedRound, incentive_points
+from .protocol import IncentiveIntent, SubnetInstance
+from .scoring import IncentiveReport, verify_report
 from .trust import PinnedRoundTrust
 from .wire import Envelope, ProtocolError, canonical, digest, framed_hash, hex_bytes, identifier, require, timestamp
 
@@ -216,7 +217,8 @@ class WeightProposal:
         identifier(self.validator_hotkey)
         require(len(self.uids) == len(self.hotkeys) == len(self.weights) and bool(self.uids)
                 and self.uids == tuple(sorted(set(self.uids))) and self.validator_uid not in self.uids
-                and len(set(self.hotkeys)) == len(self.hotkeys) and all(weight == 65_535 for weight in self.weights),
+                and len(set(self.hotkeys)) == len(self.hotkeys) and max(self.weights) == 65_535
+                and all(type(weight) is int and 0 < weight <= 65_535 for weight in self.weights),
                 "INVALID_WEIGHT_PROPOSAL")
         for uid, hotkey in zip(self.uids, self.hotkeys, strict=True):
             _number(uid)
@@ -229,16 +231,18 @@ def _number(value: object, maximum: int = 65_535) -> int:
 
 
 def propose_weights(reader: FinalizedReader, trust: PinnedRoundTrust, intent: Envelope, report: Envelope,
-                    validator: str, seat_hotkeys: dict[str, str], *, now: int, max_age: int) -> WeightProposal:
+                    validator: str, seat_hotkeys: dict[str, str], *, now: int, max_age: int,
+                    history: tuple[ArchivedRound, ...] = ()) -> WeightProposal:
     head = finalized_subnet(reader, trust.core.subnet, now, max_age)
-    return _weight_proposal(reader, head, trust, intent, report, validator, seat_hotkeys, max_age, now)
+    return _weight_proposal(reader, head, trust, intent, report, validator, seat_hotkeys, max_age, now, history)
 
 
 def _weight_proposal(reader: FinalizedReader, head: SubnetHead, trust: PinnedRoundTrust, intent: Envelope,
                      report: Envelope, validator: str, seat_hotkeys: dict[str, str], max_age: int,
-                     now: int | None = None) -> WeightProposal:
-    core = trust.intent(intent).core
-    verified = trust.verify(report, QuorumReport, issuer=trust.roster.validator)
+                     now: int | None = None, history: tuple[ArchivedRound, ...] = ()) -> WeightProposal:
+    release = trust.intent(intent)
+    core = release.core
+    verified = verify_report(trust, intent, report)
     checked_at = max(head.observed_at, verified.evaluated_at) if now is None else now
     expiry = min(verified.expires_at, head.observed_at + max_age)
     require(trust.candidate_embargoed and verified.intent_id == intent.id
@@ -259,24 +263,32 @@ def _weight_proposal(reader: FinalizedReader, head: SubnetHead, trust: PinnedRou
     permits = read("ValidatorPermit")
     require(isinstance(permits, (list, tuple)) and len(permits) > validator_uid
             and permits[validator_uid] is True, "VALIDATOR_NOT_PERMITTED")
+    if isinstance(release, IncentiveIntent) and isinstance(verified, IncentiveReport):
+        points = incentive_points(trust, release, verified, history)
+    else:
+        require(not history, "LEGACY_REPORT_HAS_NO_HISTORY")
+        points = {credit.group: 1 for credit in verified.credits}
     targets = []
     for credit in verified.credits:
         seat = trust.roster.seat(credit.seat_id)
         require(seat.group == credit.group and credit.seat_id in seat_hotkeys, "WEIGHT_SEAT_NOT_ENROLLED")
         hotkey = seat_hotkeys[credit.seat_id]
-        targets.append((resolve(hotkey), hotkey))
+        if credit.group in points:
+            targets.append((resolve(hotkey), hotkey, points[credit.group]))
     targets.sort()
-    uids = tuple(uid for uid, _ in targets)
+    uids = tuple(uid for uid, _, _ in targets)
     require(len(uids) == len(set(uids)) and validator_uid not in uids, "DUPLICATE_OR_SELF_WEIGHTS")
     minimum = _number(read("MinAllowedWeights"))
     limit = _number(read("MaxWeightsLimit"))
-    require(len(uids) >= max(1, minimum) and 65_535 <= limit * len(uids), "CHAIN_WEIGHT_LIMITS_NOT_MET")
+    require(len(uids) >= max(1, minimum), "CHAIN_WEIGHT_LIMITS_NOT_MET")
+    peak = max(value for _, _, value in targets)
+    weights = tuple((value * 65_535 + peak // 2) // peak for _, _, value in targets)
+    require(65_535 ** 2 <= limit * sum(weights), "CHAIN_WEIGHT_LIMITS_NOT_MET")
     version = _number(read("WeightsVersionKey"), 2**53 - 1)
     mode = read("CommitRevealWeightsEnabled")
     require(type(mode) is bool, "CHAIN_WEIGHT_MODE_UNKNOWN")
     return WeightProposal(core.subnet, head.block, head.height, validator, validator_uid, uids,
-                          tuple(hotkey for _, hotkey in targets),
-                          (65_535,) * len(uids), version, mode, intent.id, report.id, expiry)
+                          tuple(hotkey for _, hotkey, _ in targets), weights, version, mode, intent.id, report.id, expiry)
 
 
 @dataclass(frozen=True, slots=True)
@@ -348,12 +360,13 @@ def _observe_weights(reader: FinalizedReader, proposal: WeightProposal, head: Su
 
 def observe_report_weights(reader: FinalizedReader, proposal: WeightProposal, trust: PinnedRoundTrust,
                            intent: Envelope, report: Envelope, validator: str, seat_hotkeys: dict[str, str],
-                           *, now: int, max_age: int, block: str | None = None) -> WeightObservation:
+                           *, now: int, max_age: int, block: str | None = None,
+                           history: tuple[ArchivedRound, ...] = ()) -> WeightObservation:
     require((proposal.subnet, proposal.intent_id, proposal.report_id) == (trust.core.subnet, intent.id, report.id),
             "FOREIGN_WEIGHT_PROPOSAL")
     head = _observation_head(reader, proposal, now, max_age)
     origin = _subnet_at(reader, proposal.subnet, proposal.observed_block)
-    expected = _weight_proposal(reader, origin, trust, intent, report, validator, seat_hotkeys, max_age)
+    expected = _weight_proposal(reader, origin, trust, intent, report, validator, seat_hotkeys, max_age, history=history)
     require(expected == proposal, "FOREIGN_WEIGHT_PROPOSAL")
-    evaluated = trust.verify(report, QuorumReport, issuer=trust.roster.validator).evaluated_at
+    evaluated = verify_report(trust, intent, report).evaluated_at
     return _observe_weights(reader, proposal, head, block, evaluated)

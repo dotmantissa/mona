@@ -16,6 +16,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from mona_subnet.verdict import Outcome
 from mona_subnet.chain import WeightProposal, observe_report_weights, propose_weights
 from mona_subnet.experiment import Study, compare
+from mona_subnet.incentives import ArchivedRound
 from mona_subnet.wire import Envelope, ProtocolError, canonical, decode_record, hex_bytes, require, sign
 
 from .config import Profile, bounded_read
@@ -54,6 +55,7 @@ def _parser() -> ArgumentParser:
             command.add_argument("action", choices=("propose", "observe"))
             command.add_argument("--proposal", type=Path)
             command.add_argument("--block", help="finalized application block hash (observe only)")
+            command.add_argument("--history", type=Path, help="canonical signed round archive used by the weight proposal")
     study = commands.add_parser("compare")
     study.add_argument("--study", type=Path, required=True)
     launcher = commands.add_parser("launch")
@@ -134,10 +136,12 @@ def main(argv: list[str] | None = None) -> int:
                 trust = profile.round_trust()
                 intent, report = profile.document("intent"), profile.document("report")
                 settings = profile.data["weights"]
+                history = decode_record(tuple[ArchivedRound, ...], bounded_read(args.history)) if args.history else ()
                 if args.action == "propose":
                     require(args.block is None, "BLOCK_FOR_OBSERVE_ONLY")
                     proposal = propose_weights(reader, trust, intent, report,
-                                               settings["validator"], settings["seats"], now=now, max_age=config["max_age"])
+                                               settings["validator"], settings["seats"], now=now,
+                                               max_age=config["max_age"], history=history)
                     sys.stdout.buffer.write(canonical(asdict(proposal)))
                 else:
                     require(args.proposal is not None, "WEIGHT_PROPOSAL_MISSING")
@@ -145,6 +149,7 @@ def main(argv: list[str] | None = None) -> int:
                     _print(asdict(observe_report_weights(
                         reader, proposal, trust, intent, report,
                         settings["validator"], settings["seats"], now=now, max_age=config["max_age"], block=args.block,
+                        history=history,
                     )))
             return 0
         if args.command == "revocations":

@@ -6,7 +6,7 @@ from pathlib import Path
 
 from .journal import Channel, Receipt, RoundJournal
 from .protocol import BuildEvidence, CandidateOpening, ReferenceResult, WitnessCommit, WitnessReveal
-from .scoring import QuorumReport, score
+from .scoring import score, verify_report
 from .trust import PinnedRoundTrust
 from .wire import Envelope, ProtocolError, require, sign
 from .worker import commit_build, persist_once, resume_commit, reveal_build
@@ -55,15 +55,14 @@ class RoundVerifier:
             persisted = Envelope.from_bytes(destination.read_bytes())
         except FileNotFoundError:
             report = sign(score(self.trust, self.intent, snapshot), validator, signer)
-            self.trust.verify(report, QuorumReport, issuer=validator)
+            verify_report(self.trust, self.intent, report)
             try:
                 persist_once(destination, report.to_bytes())
             except FileExistsError:
                 persisted = Envelope.from_bytes(destination.read_bytes())
             else:
                 return report
-        verified = self.trust.verify(persisted, QuorumReport, issuer=validator)
-        require(verified.intent_id == self.intent.id, "STORED_REPORT_FROM_ANOTHER_ROUND")
+        verify_report(self.trust, self.intent, persisted)
         return persisted
 
 

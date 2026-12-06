@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from .protocol import WheelTarget
-from .scoring import QUORUM, QuorumReport
+from .scoring import QUORUM, verify_report
 from .trust import PinnedRoundTrust
 from .wire import Envelope, ProtocolError, digest, timestamp
 
@@ -96,14 +96,12 @@ def decide(plan: PlanBinding, policy: PolicyAssessment, revocations: RevocationV
     if signed_report is None:
         return result(Outcome.UNKNOWN, "REPORT_MISSING")
     try:
-        report = trust.verify(signed_report, QuorumReport, issuer=trust.roster.validator)
+        report = verify_report(trust, signed_intent, signed_report)
         for credit in report.credits:
             if trust.roster.seat(credit.seat_id).group != credit.group:
                 return result(Outcome.HOLD, "REPORT_ROSTER_MISMATCH")
     except ProtocolError as error:
         return result(Outcome.HOLD, str(error))
-    if report.intent_id != signed_intent.id:
-        return result(Outcome.HOLD, "REPORT_INTENT_MISMATCH")
     if not core.reveal_close <= report.evaluated_at <= now < report.expires_at <= core.expires_at:
         return result(Outcome.UNKNOWN, "REPORT_NOT_FRESH")
     if report.candidate_digest and report.candidate_digest != plan.artifact_digest:

@@ -6,7 +6,7 @@ from types import MappingProxyType
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from .protocol import ReleaseCore, ReleaseIntent, WitnessSeat
+from .protocol import IncentiveIntent, ReleaseCore, ReleaseIntent, WitnessSeat
 from .wire import Envelope, Message, ProtocolError, framed_hash, identifier, require, verify
 
 
@@ -68,6 +68,7 @@ class PinnedRoundTrust:
         return verify(envelope, schema, key)
 
     def intent(self, envelope: Envelope) -> ReleaseIntent:
-        intent = self.verify(envelope, ReleaseIntent, issuer=self.core.publisher)
+        schema = IncentiveIntent if envelope.kind == IncentiveIntent.wire_type else ReleaseIntent
+        intent = self.verify(envelope, schema, issuer=self.core.publisher)
         require(intent.core == self.core, "UNAPPROVED_INTENT")
         return intent
