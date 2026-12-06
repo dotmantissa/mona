@@ -8,6 +8,8 @@ import tomllib
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from mona_subnet.authorization import SignedWeightApproval, verify_endorsements, verify_weight_approvals
+from mona_subnet.incentives import ArchivedRound
 from mona_subnet.protocol import ReleaseCore
 from mona_subnet.chain import ChainUnavailable, SignedOwnerPolicy, SubstrateReader, verify_binding
 from mona_subnet.trust import PinnedRoundTrust, decode_roster
@@ -47,7 +49,8 @@ class Profile:
     def read(cls, path: Path) -> Profile:
         data = tomllib.loads(bounded_read(path).decode("utf-8"))
         expected = {"id", "state", "wheelhouse", "deployment", "authority", "round", "keys", "documents"}
-        require(expected <= set(data) <= expected | {"fleet", "sdk_major", "inventory_max_age", "chain", "weights", "attestations"},
+        require(expected <= set(data) <= expected | {"fleet", "sdk_major", "inventory_max_age", "chain", "weights",
+                                                     "attestations", "report_authorization"},
                 "INVALID_PROFILE_FIELDS")
         identifier(data["id"])
         return cls(path.resolve(), data)
@@ -114,12 +117,50 @@ class Profile:
         keys = {issuer: public_key(raw) for issuer, raw in self.data["keys"].items()}
         return PinnedRoundTrust(core, roster, keys, config["candidate_embargoed"])
 
+    def authorization(self) -> dict | None:
+        config = self.data.get("report_authorization")
+        if config is None:
+            return None
+        require(type(config) is dict, "INVALID_REPORT_AUTHORIZATION")
+        common = {"mode", "threshold", "validators", "proofs"}
+        require(common <= set(config) and type(config["threshold"]) is int and type(config["proofs"]) is list,
+                "INVALID_REPORT_AUTHORIZATION")
+        require(len(config["proofs"]) <= 31 and all(type(path) is str for path in config["proofs"]),
+                "INVALID_APPROVAL_PATHS")
+        if config["mode"] == "endorsements":
+            require(set(config) == common and type(config["validators"]) is dict, "INVALID_ENDORSEMENT_PROFILE")
+        else:
+            require(config["mode"] == "chain-weights" and common | {"seats"} <= set(config)
+                    <= common | {"seats", "history"} and "chain" in self.data and type(config["validators"]) is list
+                    and type(config["seats"]) is dict and all(type(key) is str for key in config["validators"])
+                    and all(type(key) is str for key in config["seats"].values()), "INVALID_WEIGHT_APPROVAL_PROFILE")
+        return config
+
+    def endorsement_keys(self, config: dict) -> dict[str, Ed25519PublicKey]:
+        keys = {issuer: public_key(encoded) for issuer, encoded in config["validators"].items()}
+        require(self.authority.issuer not in keys and self.authority.key.public_bytes_raw() not in
+                {key.public_bytes_raw() for key in keys.values()}, "SHARED_OPERATOR_SIGNER")
+        return keys
+
+    def weight_history(self, config: dict) -> tuple[ArchivedRound, ...]:
+        return (decode_record(tuple[ArchivedRound, ...], bounded_read(self.path(config["history"])))
+                if "history" in config else ())
+
+    def approval_documents(self, config: dict):
+        for path in config["proofs"]:
+            try:
+                document = bounded_read(self.path(path))
+            except FileNotFoundError:
+                continue
+            yield document
+
     def operator(self) -> Operator:
         trust = self.round_trust()
         authority = self.authority
         require(authority.issuer not in trust.keys and authority.key.public_bytes_raw() not in
                 {key.public_bytes_raw() for key in trust.keys.values()}, "SHARED_OPERATOR_SIGNER")
         deployment = self.deployment
+        approvals = self.authorization()
 
         def chain_binding(policy_id, now):
             with self.chain() as (reader, chain):
@@ -136,6 +177,18 @@ class Profile:
                 raise AttestationUnavailable("REGISTRY_PROVENANCE_MISSING") from error
             verify_pypi(pin, data)
 
-        gate = Gate(self.data["id"], authority, trust, chain_binding if "chain" in self.data else None, verify_registry)
+        def authorize_report(intent, report, now):
+            if approvals["mode"] == "endorsements":
+                keys = self.endorsement_keys(approvals)
+                proofs = tuple(Envelope.from_bytes(document) for document in self.approval_documents(approvals))
+                return verify_endorsements(trust, intent, report, keys, approvals["threshold"], proofs)
+            proofs = tuple(decode_record(SignedWeightApproval, document) for document in self.approval_documents(approvals))
+            with self.chain() as (reader, chain):
+                return verify_weight_approvals(reader, trust, intent, report, tuple(approvals["validators"]),
+                                               approvals["threshold"], approvals["seats"], proofs, now=now,
+                                               max_age=chain["max_age"], history=self.weight_history(approvals))
+
+        gate = Gate(self.data["id"], authority, trust, chain_binding if "chain" in self.data else None, verify_registry,
+                    authorize_report if approvals is not None else None)
         return Operator(gate, self.state, deployment, PM2Adapter(deployment),
                         self.evidence, lambda: self.document("revocations", optional=True), lambda: int(time.time()))

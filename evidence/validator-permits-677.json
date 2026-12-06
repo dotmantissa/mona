@@ -1,0 +1,20 @@
+{
+  "block": "940425591f5a843458f3cd8b2f5edccde3140a3fab6eecb2b7a431231a6c2eb5",
+  "commit_reveal_version": 4,
+  "height": 8604444,
+  "hotkeys": [
+    "5EsgpSHgZUSazQbZAi93cfG2e4NhGtvM6nnk3Dv92knvgRJw",
+    "5DtjT4rVCkZH4sHLdso4Uqe2adWrE2TNSSsMixqXHwh5yfh2",
+    "5FnDEJSEfsQUrKjtnZcvrMuVfeRKZgguu7yXnHDu7ynn2vrM"
+  ],
+  "netuid": 677,
+  "permits": [true, false, false],
+  "settings": {
+    "CommitRevealWeightsEnabled": true,
+    "RevealPeriodEpochs": 1,
+    "Tempo": 360,
+    "WeightsSetRateLimit": 100,
+    "WeightsVersionKey": 0
+  },
+  "stake_threshold": null
+}

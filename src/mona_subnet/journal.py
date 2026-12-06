@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -34,6 +34,26 @@ class RoundSnapshot:
     frozen_at: int
     evaluated_at: int
     receipts: tuple[Receipt, ...]
+
+
+def _receipts(connection: sqlite3.Connection) -> tuple[Receipt, ...]:
+    records = connection.execute("SELECT channel, received_at, message, evidence FROM receipts "
+                                 "ORDER BY channel, message_id, evidence_id")
+    return tuple(Receipt(Channel(channel), received_at, Envelope.from_bytes(message),
+                         Envelope.from_bytes(evidence) if evidence else None)
+                 for channel, received_at, message, evidence in records)
+
+
+def replay_snapshot(path: Path, signed_intent: Envelope, trust: PinnedRoundTrust, evaluated_at: int) -> RoundSnapshot:
+    intent = trust.intent(signed_intent)
+    timestamp(evaluated_at)
+    require(evaluated_at >= intent.core.reveal_close, "REVEALS_NOT_CLOSED")
+    with closing(sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True)) as connection:
+        connection.execute("BEGIN")
+        state = connection.execute("SELECT intent_id, last_seen, frozen_at FROM round_state WHERE singleton = 1").fetchone()
+        require(state is not None and state[0] == signed_intent.id, "WRONG_JOURNAL_INTENT")
+        require(state[2] is not None and evaluated_at <= state[1], "JOURNAL_NOT_FINALIZED")
+        return RoundSnapshot(state[0], state[2], evaluated_at, _receipts(connection))
 
 
 class RoundJournal:
@@ -121,9 +141,4 @@ class RoundJournal:
         with self._timed() as (connection, now, frozen_at):
             require(now >= self._intent.core.reveal_close, "REVEALS_NOT_CLOSED")
             require(frozen_at is not None, "COMMITS_NOT_FROZEN")
-            records = connection.execute("SELECT channel, received_at, message, evidence FROM receipts "
-                                         "ORDER BY channel, message_id, evidence_id").fetchall()
-            receipts = tuple(Receipt(Channel(channel), received_at, Envelope.from_bytes(message),
-                                     Envelope.from_bytes(evidence) if evidence else None)
-                             for channel, received_at, message, evidence in records)
-            return RoundSnapshot(self._intent_id, frozen_at, now, receipts)
+            return RoundSnapshot(self._intent_id, frozen_at, now, _receipts(connection))

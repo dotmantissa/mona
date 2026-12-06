@@ -82,12 +82,8 @@ class _CheckedCompose:
         return await self.substrate.compose(call)
 
 
-async def _submit(proposal: WeightProposal, path: Path, reveal_version: int, clock) -> None:
+def validator_wallet(expected_hotkey: str):
     from bittensor import Wallet
-    from bittensor._substrate import RpcSubstrate
-    from bittensor._transport.contract import SignedExtrinsic
-    from bittensor.intents import SetWeights
-    from bittensor.intents.base import BuiltCall
 
     require(version("bittensor") == SDK_VERSION and version("bittensor-core") == CORE_VERSION, "WRONG_BITTENSOR_SDK")
     name = os.environ.get("MONA_BT_WALLET", "")
@@ -96,14 +92,24 @@ async def _submit(proposal: WeightProposal, path: Path, reveal_version: int, clo
     identifier(name)
     identifier(hotkey)
     require(wallet_root.is_absolute(), "MONA_BT_WALLET_DIR_MUST_BE_ABSOLUTE")
+    wallet = Wallet(name, hotkey=hotkey, path=str(wallet_root))
+    require(not wallet.hotkey_file.is_encrypted(), "UNATTENDED_HOTKEY_MUST_NOT_REQUIRE_PROMPT")
+    require(wallet.hotkey.ss58_address == expected_hotkey, "WRONG_CHAIN_HOTKEY")
+    return wallet
+
+
+async def _submit(proposal: WeightProposal, path: Path, reveal_version: int, clock) -> None:
+    from bittensor._substrate import RpcSubstrate
+    from bittensor._transport.contract import SignedExtrinsic
+    from bittensor.intents import SetWeights
+    from bittensor.intents.base import BuiltCall
+
     sdk = RpcSubstrate(TESTNET, fallback_endpoints=[], archive_endpoints=[], retry_forever=False)
     try:
         await sdk.connect()
         require((await sdk.block_hash(0)).removeprefix("0x") == GENESIS, "WRONG_CHAIN_GENESIS")
-        wallet = Wallet(name, hotkey=hotkey, path=str(wallet_root))
-        require(not wallet.hotkey_file.is_encrypted(), "UNATTENDED_HOTKEY_MUST_NOT_REQUIRE_PROMPT")
+        wallet = validator_wallet(proposal.validator_hotkey)
         signer = wallet.hotkey
-        require(signer.ss58_address == proposal.validator_hotkey, "WRONG_CHAIN_HOTKEY")
         compose = _CheckedCompose(sdk, proposal, reveal_version)
         intent = SetWeights(netuid=proposal.subnet.netuid, uids=list(proposal.uids), weights=list(proposal.weights),
                             version_key=proposal.version_key)

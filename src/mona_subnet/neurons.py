@@ -16,9 +16,10 @@ import time
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
+from .authorization import verify_journal
 from .build_runner import BuildSpec, isolated_build
 from .incentives import ArchivedRound, HORIZON, feed_key
-from .journal import Channel, RoundJournal
+from .journal import Channel, RoundJournal, replay_snapshot
 from .protocol import BuildEvidence, IncentiveIntent, ReferenceChallenge, ReferenceResult, ReleaseCore, WitnessReveal
 from .round_runtime import RoundVerifier, WitnessRound
 from .round_transport import RoundClient, RoundServer, TransportUnavailable
@@ -237,6 +238,9 @@ def _chain_loop(inbox: Path, state: Path, stop: Event) -> None:
                 verified = verify_report(plan.trust, intent, report)
                 if not_active and (not verified.credits or epoch_seconds() >= verified.expires_at):
                     continue
+                if not_active:
+                    snapshot = replay_snapshot(path / "journal.sqlite3", intent, plan.trust, verified.evaluated_at)
+                    verify_journal(plan.trust, intent, report, snapshot, now=epoch_seconds())
                 reader = SubstrateReader(TESTNET)
                 try:
                     arguments = (reader, plan.trust, intent, report, enrollment, path, epoch_seconds)

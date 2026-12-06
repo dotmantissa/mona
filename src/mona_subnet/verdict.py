@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 
+from .authorization import Approval, ApprovalUnavailable
+from .chain import ChainUnavailable
 from .protocol import WheelTarget
 from .scoring import QUORUM, verify_report
 from .trust import PinnedRoundTrust
@@ -67,7 +70,8 @@ class Decision:
 
 
 def decide(plan: PlanBinding, policy: PolicyAssessment, revocations: RevocationView,
-           trust: PinnedRoundTrust, signed_intent: Envelope, signed_report: Envelope | None, *, now: int) -> Decision:
+           trust: PinnedRoundTrust, signed_intent: Envelope, signed_report: Envelope | None, *, now: int,
+           authorize: Callable[[Envelope, Envelope, int], Approval] | None = None) -> Decision:
     timestamp(now)
     core = trust.core
 
@@ -114,5 +118,18 @@ def decide(plan: PlanBinding, policy: PolicyAssessment, revocations: RevocationV
         return result(Outcome.UNKNOWN, "QUORUM_MISSING")
     if report.candidate_digest != report.reference_digest:
         return result(Outcome.HOLD, "REFERENCE_DIGEST_MISMATCH")
-    return result(Outcome.ALLOW, "EXACT_REBUILD_QUORUM", min(report.expires_at, policy.expires_at,
-                                                          revocations.expires_at))
+    expiry = min(report.expires_at, policy.expires_at, revocations.expires_at)
+    if authorize is None:
+        return result(Outcome.ALLOW, "EXACT_REBUILD_QUORUM", expiry)
+    try:
+        approved = authorize(signed_intent, signed_report, now)
+    except (ApprovalUnavailable, ChainUnavailable, FileNotFoundError) as error:
+        return result(Outcome.UNKNOWN, "VALIDATOR_APPROVALS_MISSING" if isinstance(error, FileNotFoundError) else str(error))
+    except ProtocolError as error:
+        return result(Outcome.HOLD, str(error))
+    if approved.expires_at is not None:
+        expiry = min(expiry, approved.expires_at)
+    if now >= expiry:
+        return result(Outcome.UNKNOWN, "VALIDATOR_APPROVALS_EXPIRED")
+    return Decision(plan.plan_digest, Outcome.ALLOW, "EXACT_REBUILD_QUORUM", core.policy_version,
+                    revocations.version, signed_report.id, now, expiry, approved.mode, approved.chain_block)

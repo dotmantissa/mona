@@ -13,6 +13,10 @@ import time
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from mona_subnet.authorization import endorse_report, sign_weight_approval, verify_journal
+from mona_subnet.journal import replay_snapshot
+from mona_subnet.neuron_chain import GENESIS, validator_wallet
+from mona_subnet.scoring import verify_report
 from mona_subnet.verdict import Outcome
 from mona_subnet.chain import WeightProposal, observe_report_weights, propose_weights
 from mona_subnet.experiment import Study, compare
@@ -32,7 +36,7 @@ from .wheels import inspect_plan, wheel_paths
 def _parser() -> ArgumentParser:
     parser = ArgumentParser(prog="mona", description="Witness-backed Python wheel release admission")
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("check", "upgrade", "doctor", "recall", "inventory", "reconcile", "revocations", "weights"):
+    for name in ("check", "upgrade", "doctor", "recall", "inventory", "reconcile", "revocations", "weights", "endorse"):
         command = commands.add_parser(name)
         command.add_argument("--profile", type=Path, required=True)
         command.add_argument("--json", action="store_true")
@@ -57,6 +61,13 @@ def _parser() -> ArgumentParser:
             command.add_argument("--proposal", type=Path)
             command.add_argument("--block", help="finalized application block hash (observe only)")
             command.add_argument("--history", type=Path, help="canonical signed round archive used by the weight proposal")
+        if name == "endorse":
+            command.add_argument("--journal", type=Path, required=True)
+            mode = command.add_mutually_exclusive_group(required=True)
+            mode.add_argument("--issuer")
+            mode.add_argument("--proposal", type=Path)
+            command.add_argument("--key", type=Path)
+            command.add_argument("--block")
     study = commands.add_parser("compare")
     study.add_argument("--study", type=Path, required=True)
     simulator = commands.add_parser("simulate")
@@ -81,6 +92,35 @@ def _signing_key(path: Path) -> Ed25519PrivateKey:
 
 def _print(value: object) -> None:
     print(json.dumps(value, sort_keys=True))
+
+
+def _endorse(profile: Profile, args) -> bytes:
+    config = profile.authorization()
+    require(config is not None, "REPORT_AUTHORIZATION_MISSING")
+    trust = profile.round_trust()
+    intent, report = profile.document("intent"), profile.document("report")
+    evaluated = verify_report(trust, intent, report).evaluated_at
+    snapshot = replay_snapshot(args.journal, intent, trust, evaluated)
+    now = int(time.time())
+    if args.issuer is not None:
+        require(config["mode"] == "endorsements" and args.key is not None and args.block is None,
+                "ENDORSEMENT_SIGNER_REQUIRED")
+        return endorse_report(trust, intent, report, snapshot, profile.endorsement_keys(config), args.issuer,
+                              _signing_key(args.key).sign, now=now).to_bytes()
+    require(config["mode"] == "chain-weights" and args.block is not None and args.key is None,
+            "WEIGHT_APPROVAL_BLOCK_REQUIRED")
+    verify_journal(trust, intent, report, snapshot, now=now)
+    proposal = decode_record(WeightProposal, bounded_read(args.proposal))
+    validator = proposal.validator_hotkey
+    require(trust.core.subnet.genesis == GENESIS and validator in config["validators"], "UNENROLLED_TESTNET_VALIDATOR")
+    with profile.chain() as (reader, chain):
+        proof = observe_report_weights(reader, proposal, trust, intent, report, validator, config["seats"], now=now,
+                                       max_age=chain["max_age"], block=args.block, history=profile.weight_history(config))
+    try:
+        signer = validator_wallet(validator).hotkey.sign
+    except ImportError as error:
+        raise ProtocolError("BITTENSOR_SDK_UNAVAILABLE") from error
+    return canonical(asdict(sign_weight_approval(proposal, proof.block, signer)))
 
 
 def _ingest(profile: Profile, path: Path) -> None:
@@ -138,6 +178,9 @@ def main(argv: list[str] | None = None) -> int:
             _print(simulate(args.seed, args.rounds, args.false_allow_bonus))
             return 0
         profile = Profile.read(args.profile)
+        if args.command == "endorse":
+            sys.stdout.buffer.write(_endorse(profile, args))
+            return 0
         if args.command == "weights":
             now = int(time.time())
             with profile.chain() as (reader, config):

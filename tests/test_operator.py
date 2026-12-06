@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import pytest
 
 from mona import operator as operator_module
-from mona import config
+from mona import cli, config
 from mona.cli import main
 from mona.deployment import Deployment, PM2Adapter, await_health, release_pointer
 from mona.gate import Authority, Evidence, Gate
@@ -296,6 +296,20 @@ def test_cli_release_check_exits_fail_closed_without_writes(owned_services, tmp_
     code, allowed = check("check")
     assert code == 0 and allowed["outcome"] == Outcome.ALLOW
     assert check("upgrade", "--dry-run") == (0, allowed)
+    second = Ed25519PrivateKey.generate()
+    third = Ed25519PrivateKey.generate()
+    profile.write_text("\n".join((*lines, "[report_authorization]", 'mode = "endorsements"', "threshold = 2",
+                                'proofs = ["second.json", "third.json"]', "[report_authorization.validators]",
+                                f'second = "{second.public_key().public_bytes_raw().hex()}"',
+                                f'third = "{third.public_key().public_bytes_raw().hex()}"')), encoding="utf-8")
+    code, unknown = check("check")
+    assert (code, unknown["reason"]) == (11, "INSUFFICIENT_VALIDATOR_SIGNATURES")
+    monkeypatch.setattr(cli, "_signing_key", lambda _: second)
+    assert main(["endorse", "--profile", str(profile), "--journal", str(incoming.parent / "round.sqlite"),
+                 "--issuer", "second", "--key", "unused-test-key"]) == 0
+    (tmp_path / "second.json").write_bytes(capsys.readouterr().out.encode("ascii"))
+    code, authorized = check("check")
+    assert (code, authorized["authority_mode"]) == (0, "VALIDATOR_QUORUM")
     (tmp_path / "report.json").unlink()
     code, unknown = check("check")
     assert (code, unknown["outcome"], unknown["reason"]) == (11, Outcome.UNKNOWN, "REPORT_MISSING")

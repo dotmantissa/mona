@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from mona_subnet.authorization import Approval
 from mona_subnet.trust import PinnedRoundTrust
 from mona_subnet.chain import ChainUnavailable, SubnetBinding
 from mona_subnet.verdict import Decision, Outcome, PlanBinding, PolicyAssessment, RevocationView, decide
@@ -39,6 +40,7 @@ class Gate:
     trust: PinnedRoundTrust
     chain: Callable[[str, int], SubnetBinding] | None = None
     verify_registry: Callable[[DependencyPolicy], None] | None = None
+    authorize_report: Callable[[Envelope, Envelope, int], Approval] | None = None
 
     def policy(self, evidence: Evidence) -> PublisherPolicy:
         policy = self.authority.verify(evidence.policy, PublisherPolicy)
@@ -89,5 +91,8 @@ class Gate:
             expiry = min(expiry, checked.expires_at)
         binding = PlanBinding(plan.id, evidence.intent.id, plan.app.target, plan.app.sha256)
         assessment = PolicyAssessment(binding, evidence.policy.id, expiry, Outcome.ALLOW)
-        decision = decide(binding, assessment, revocations, self.trust, evidence.intent, evidence.report, now=now)
-        return replace(decision, authority_mode="CHAIN_VERIFIED", chain_block=checked.head.block) if checked else decision
+        decision = decide(binding, assessment, revocations, self.trust, evidence.intent, evidence.report, now=now,
+                          authorize=self.authorize_report)
+        if checked and self.authorize_report is None:
+            return replace(decision, authority_mode="CHAIN_VERIFIED", chain_block=checked.head.block)
+        return decision
