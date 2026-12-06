@@ -3,7 +3,8 @@ from dataclasses import asdict, replace
 import pytest
 
 from mona_subnet.chain import (
-    ChainUnavailable, OwnerPolicy, SignedOwnerPolicy, finalized_subnet, observe_weights, propose_weights, verify_binding,
+    ChainUnavailable, OwnerPolicy, RuntimeEvent, SignedOwnerPolicy, finalized_subnet, observe_weights, propose_weights,
+    verify_binding,
 )
 from mona_subnet.experiment import Case, Design, Study, Trial, compare
 from mona_subnet.protocol import WitnessCommit, WitnessReveal
@@ -22,6 +23,7 @@ class Reader:
 
     def __init__(self):
         self.cells = {("Timestamp", "Now", ()): 300_000}
+        self.block_events = ()
         for name, key, value in (
             ("NetworkRegisteredAt", (), 10), ("SubnetOwner", (), "owner"), ("NetworksAdded", (), True),
             ("Uids", ("validator-hotkey",), 0), ("Uids", ("witness-1",), 1), ("Uids", ("witness-2",), 2),
@@ -43,6 +45,14 @@ class Reader:
     def block_number(self, block):
         assert block == self.block
         return self.height
+
+    def block_hash(self, height):
+        assert height == self.height
+        return self.block
+
+    def events(self, block):
+        assert block == self.block
+        return self.block_events
 
     def value(self, pallet, item, keys, block):
         assert block == self.block
@@ -105,8 +115,21 @@ def test_equal_credit_weights_are_bound_to_roster_and_finalized_state(actors):
     reader.block = hashed("next head")
     reader.set("Weights", [(1, 65535), (2, 65535)], 0)
     reader.set("LastUpdate", [reader.height, 0, 0])
-    observed = observe_weights(reader, prepared, now=305, max_age=15)
+    commit = RuntimeEvent("SubtensorModule", "TimelockedWeightsCommitted", ("validator-hotkey", 1), 5)
+    applied = RuntimeEvent("SubtensorModule", "WeightsSet", (1, 0), None)
+    revealed = RuntimeEvent("SubtensorModule", "TimelockedWeightsRevealed", (1, "validator-hotkey"), None)
+    for events in ((commit,), (applied, commit), (applied, replace(revealed, attributes=(1, "other-hotkey")))):
+        reader.block_events = events
+        with pytest.raises(ProtocolError, match="WEIGHTS_APPLICATION_UNCONFIRMED"):
+            observe_weights(reader, prepared, now=305, max_age=15)
+    reader.block_events = (commit, applied, revealed)
+    observed = observe_weights(reader, prepared, now=305, max_age=15, block=f"0x{reader.block}")
     assert observed.weights == ((1, 65535), (2, 65535)) and observed.report_id == report.id
+    assert (observed.weights_set_event, observed.confirmation_event) == (1, 2)
+    reader.block_events = (replace(applied, extrinsic=4), RuntimeEvent("System", "ExtrinsicSuccess", (), 4))
+    direct = observe_weights(reader, replace(prepared, commit_reveal=False), now=305, max_age=15)
+    assert (direct.weights_set_event, direct.confirmation_event) == (0, 1)
+    reader.block_events = (applied, revealed)
     reader.set("Keys", "replacement", 2)
     with pytest.raises(ProtocolError, match="UID_MAPPING_CHANGED"):
         observe_weights(reader, prepared, now=305, max_age=15)

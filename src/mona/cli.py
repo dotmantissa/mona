@@ -54,6 +54,7 @@ def _parser() -> ArgumentParser:
         if name == "weights":
             command.add_argument("action", choices=("propose", "observe"))
             command.add_argument("--proposal", type=Path)
+            command.add_argument("--block", help="finalized application block hash (observe only)")
     study = commands.add_parser("compare")
     study.add_argument("--study", type=Path, required=True)
     launcher = commands.add_parser("launch")
@@ -132,6 +133,7 @@ def main(argv: list[str] | None = None) -> int:
             now = int(time.time())
             with profile.chain() as (reader, config):
                 if args.action == "propose":
+                    require(args.block is None, "BLOCK_FOR_OBSERVE_ONLY")
                     operator = profile.operator()
                     evidence = profile.evidence()
                     require(evidence.report is not None, "REPORT_MISSING")
@@ -153,7 +155,7 @@ def main(argv: list[str] | None = None) -> int:
                     require(report.intent_id == proposal.intent_id and proposal.validator_hotkey == settings["validator"]
                             and set(proposal.hotkeys) == {settings["seats"][credit.seat_id] for credit in report.credits},
                             "FOREIGN_WEIGHT_PROPOSAL")
-                    _print(asdict(observe_weights(reader, proposal, now=now, max_age=config["max_age"])))
+                    _print(asdict(observe_weights(reader, proposal, now=now, max_age=config["max_age"], block=args.block)))
             return 0
         if args.command == "revocations":
             _ingest(profile, args.feed)

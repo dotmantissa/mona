@@ -13,10 +13,20 @@ DEFAULTABLE_WEIGHT_PARAMETERS = frozenset({
 })
 
 
+@dataclass(frozen=True, slots=True)
+class RuntimeEvent:
+    pallet: str
+    name: str
+    attributes: tuple
+    extrinsic: int | None
+
+
 class FinalizedReader(Protocol):
     def genesis(self) -> str: ...
     def finalized(self) -> str: ...
     def block_number(self, block: str) -> int: ...
+    def block_hash(self, height: int) -> str: ...
+    def events(self, block: str) -> tuple[RuntimeEvent, ...]: ...
     def value(self, pallet: str, item: str, keys: tuple, block: str) -> object | None: ...
     def verify_owner(self, account: str, payload: bytes, signature: str) -> bool: ...
 
@@ -43,6 +53,15 @@ class SubstrateReader:
     def block_number(self, block: str) -> int:
         header = self._rpc("chain_getHeader", [f"0x{block}"])
         return int(header["number"], 16)
+
+    def block_hash(self, height: int) -> str:
+        return self._rpc("chain_getBlockHash", [height]).removeprefix("0x")
+
+    def events(self, block: str) -> tuple[RuntimeEvent, ...]:
+        records = (record.value for record in self.rpc.get_events(block_hash=f"0x{block}"))
+        return tuple(RuntimeEvent(event["module_id"], event["event_id"],
+                                  tuple(event["attributes"]) if isinstance(event["attributes"], (tuple, list)) else (),
+                                  event["extrinsic_idx"]) for event in records)
 
     def value(self, pallet: str, item: str, keys: tuple, block: str) -> object | None:
         from substrateinterface.storage import StorageKey
@@ -87,6 +106,18 @@ def finalized_subnet(reader: FinalizedReader, expected: SubnetInstance, now: int
         require(genesis == expected.genesis, "WRONG_CHAIN_GENESIS")
         block = reader.finalized()
         digest(block)
+        head = _subnet_at(reader, expected, block)
+    except ProtocolError:
+        raise
+    except Exception as error:
+        raise ChainUnavailable("CHAIN_READ_UNAVAILABLE") from error
+    if not head.observed_at <= now < head.observed_at + max_age:
+        raise ChainUnavailable("CHAIN_HEAD_NOT_FRESH")
+    return head
+
+
+def _subnet_at(reader: FinalizedReader, expected: SubnetInstance, block: str) -> SubnetHead:
+    try:
         height = reader.block_number(block)
         registered = reader.value("SubtensorModule", "NetworkRegisteredAt", (expected.netuid,), block)
         owner = reader.value("SubtensorModule", "SubnetOwner", (expected.netuid,), block)
@@ -100,13 +131,10 @@ def finalized_subnet(reader: FinalizedReader, expected: SubnetInstance, now: int
         raise ChainUnavailable("CHAIN_STORAGE_MISSING")
     require(exists is True and type(registered) is int and 0 < registered <= height, "SUBNET_NOT_REGISTERED")
     require(type(millis) is int and millis >= 0, "INVALID_CHAIN_TIMESTAMP")
-    observed = millis // 1000
-    if not observed <= now < observed + max_age:
-        raise ChainUnavailable("CHAIN_HEAD_NOT_FRESH")
-    registration = framed_hash("subnet-registration", [genesis, expected.netuid, registered])
+    registration = framed_hash("subnet-registration", [expected.genesis, expected.netuid, registered])
     require(registration == expected.registration, "SUBNET_REGISTRATION_CHANGED")
     identifier(owner)
-    return SubnetHead(expected, owner, block, height, observed)
+    return SubnetHead(expected, owner, block, height, millis // 1000)
 
 
 @dataclass(frozen=True, slots=True)
@@ -247,10 +275,19 @@ class WeightObservation:
     block: str
     height: int
     weights: tuple[tuple[int, int], ...]
+    weights_set_event: int
+    confirmation_event: int
 
 
-def observe_weights(reader: FinalizedReader, proposal: WeightProposal, *, now: int, max_age: int) -> WeightObservation:
+def observe_weights(reader: FinalizedReader, proposal: WeightProposal, *, now: int, max_age: int,
+                    block: str | None = None) -> WeightObservation:
     head = finalized_subnet(reader, proposal.subnet, now, max_age)
+    if block is not None:
+        block = block.removeprefix("0x")
+        digest(block)
+        height = reader.block_number(block)
+        require(height <= head.height and reader.block_hash(height) == block, "WEIGHT_BLOCK_NOT_FINALIZED")
+        head = _subnet_at(reader, proposal.subnet, block)
     require(head.height > proposal.observed_height, "WEIGHT_OBSERVATION_NOT_LATER")
 
     def read(item: str, *keys) -> object:
@@ -259,14 +296,25 @@ def observe_weights(reader: FinalizedReader, proposal: WeightProposal, *, now: i
     require(read("Keys", proposal.validator_uid) == proposal.validator_hotkey, "UID_MAPPING_CHANGED")
     require(all(read("Keys", uid) == hotkey for uid, hotkey in zip(proposal.uids, proposal.hotkeys, strict=True)),
             "UID_MAPPING_CHANGED")
-    last_updates = read("LastUpdate")
-    require(isinstance(last_updates, (list, tuple)) and len(last_updates) > proposal.validator_uid
-            and type(last_updates[proposal.validator_uid]) is int
-            and proposal.observed_height < last_updates[proposal.validator_uid] <= head.height, "WEIGHTS_NOT_UPDATED")
+    events = tuple(enumerate(reader.events(head.block)))
+    applications = [(index, event) for index, event in events if event.pallet == "SubtensorModule"
+                    and event.name == "WeightsSet" and event.attributes == (proposal.subnet.netuid, proposal.validator_uid)]
+    require(len(applications) == 1, "WEIGHTS_APPLICATION_UNCONFIRMED")
+    weights_set_index, application = applications[0]
+    if proposal.commit_reveal:
+        confirmations = [index for index, event in events if event.pallet == "SubtensorModule"
+                         and event.name == "TimelockedWeightsRevealed"
+                         and event.attributes == (proposal.subnet.netuid, proposal.validator_hotkey)
+                         and application.extrinsic is None and event.extrinsic is None]
+    else:
+        confirmations = [index for index, event in events if event.pallet == "System"
+                         and event.name == "ExtrinsicSuccess" and application.extrinsic is not None
+                         and event.extrinsic == application.extrinsic]
+    require(len(confirmations) == 1, "WEIGHTS_APPLICATION_UNCONFIRMED")
     weights = read("Weights", proposal.validator_uid)
     require(isinstance(weights, (list, tuple)), "FINALIZED_WEIGHTS_MISSING")
     values = tuple(sorted((_number(uid), _number(weight)) for uid, weight in weights if weight > 0))
     require(tuple(uid for uid, _ in values) == proposal.uids
             and len({weight for _, weight in values}) == 1, "FINALIZED_WEIGHTS_MISMATCH")
     return WeightObservation(framed_hash("weight-proposal", asdict(proposal)), proposal.intent_id, proposal.report_id,
-                             head.block, head.height, values)
+                             head.block, head.height, values, weights_set_index, confirmations[0])

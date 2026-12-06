@@ -31,9 +31,10 @@ Pin the authorized genesis hash and derive the registration ID with `framed_hash
 ```bash
 mona weights --profile ops.toml propose > proposal.json
 mona weights --profile ops.toml observe --proposal proposal.json
+mona weights --profile ops.toml observe --proposal proposal.json --block FINALIZED_APPLICATION_BLOCK_HASH
 ```
 
-The proposal includes the finalized head, UID/hotkey mappings, validator permit check, runtime weight limits and commit/reveal mode, and exact intent/report links. This command never opens a wallet or broadcasts. A funded, permitted testnet validator must submit through the official Bittensor interface with the applicable mode. Save the extrinsic, successful finalized events, and observation together; matching later storage does not by itself prove which extrinsic set it. Stop if runtime storage or weight rules differ from the verified adapter contracts.
+The proposal includes the finalized head, UID/hotkey mappings, validator permit check, runtime weight limits and commit/reveal mode, and exact intent/report links. The observer requires a matching `WeightsSet` event with a timelocked reveal or a successful direct extrinsic, and confirms the resulting weight row from the same finalized block. A commitment can advance `LastUpdate` before the row changes, so `LastUpdate` is not application evidence. Save the submission extrinsic, finalized events, and observation together; a matching applied result does not by itself identify the original commitment. Neither command opens a wallet or broadcasts. A funded, permitted testnet validator must submit through the official Bittensor interface with the applicable mode.
 
 ## Matched Comparison
 
