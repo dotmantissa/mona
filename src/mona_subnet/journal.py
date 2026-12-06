@@ -7,7 +7,7 @@ from enum import StrEnum
 from pathlib import Path
 import sqlite3
 
-from .trust import FixtureTrust
+from .trust import PinnedRoundTrust
 from .wire import Envelope, ProtocolError, require, timestamp
 
 
@@ -35,7 +35,7 @@ class RoundSnapshot:
 
 
 class RoundJournal:
-    def __init__(self, path: Path, signed_intent: Envelope, trust: FixtureTrust, clock: Callable[[], int]) -> None:
+    def __init__(self, path: Path, signed_intent: Envelope, trust: PinnedRoundTrust, clock: Callable[[], int]) -> None:
         self._path = path
         self._intent = trust.intent(signed_intent)
         self._intent_id = signed_intent.id

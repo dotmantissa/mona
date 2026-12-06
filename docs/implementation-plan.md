@@ -1,16 +1,16 @@
-# Mona implementation plan
+# Implementation plan
 
 **Goal:** Ship a release gate that a Bittensor operator can put in front of a real Python validator update. Before promotion, require independent rebuilds that match the exact candidate wheel from authorized source. Leave the running service untouched when an update is held. If the artifact is later revoked, identify where it was observed and block its redeployment. Rebuild witnesses supply evidence; the operator retains deployment and revocation authority.
 
-**Status, December 6, 2026:** Build specification plus an isolated benign wheel fixture. No deployed Mona application. See [the ecosystem roadmap](MONA-ROADMAP.md) for source-backed gaps and alternatives. Assume one developer, one opt-in deployment integration, Linux x86-64 and Python 3.12 for the first supported target. Reconfirm target compatibility with the pilot operator before locking it. Do not assume a pilot, publisher authorization, test TAO, or production access already exists.
+**Baseline, December 6, 2026:** See the [ecosystem analysis](ecosystem.md) for source-backed gaps and alternatives. The first supported target is Linux x86-64 and Python 3.12. Do not assume a pilot, publisher authorization, test TAO, or production access already exists.
 
-**Implementation update:** Phase 1 is implemented as a local, fixture-only protocol. See [the README](README.md) for the acceptance suite and limits. Phase 2 operator enforcement and subsequent live milestones remain unverified.
+**Implementation status:** See [the README](../README.md) for supported behavior and verification. This document retains the original delivery gates and milestones.
 
 ## 0. Start here in the next session
 
-1. Read the local recovery checklist (`TASKS.md`, if present) and this plan. Use [Release Witnesses](MONA-RELEASE-WITNESSES.md) for the rationale and judging comparison. **Do not implement the original public-alert scoring design.** Advisories remain inputs to local policy and recall, not a miner reward mechanism.
-2. Rerun [the exact-wheel fixture](examples/rebuild-proof/README.md). The recorded working interpreter is `.mona-research/rebuild/canonical-env/bin/python`; if it is unavailable, follow the fixture README. Retain the matching source-build digests and different same-version alternate digest as test inputs. The result proves reproducibility on one host, not independent administration, a signed protocol, a working guard, or testnet scoring.
-3. Implement **Phase 1 only** from the [execution sequence](#8-execution-sequence): typed intent, commitments/reveals, witness verification and deterministic decision/scoring tests. Use an explicit fixture trust adapter and injected clock. PM2, wallet setup, external operator access, testnet writes and deployment are not prerequisites for this local slice.
+1. Use [Release Witnesses](release-witnesses.md) for the protocol rationale. Advisories remain inputs to local policy and recall, not a miner reward mechanism.
+2. Rerun [the exact-wheel fixture](../examples/rebuild-proof/README.md). Retain the matching source-build digests and different same-version alternate digest as test inputs. The wheel build alone proves reproducibility on one host, not independent administration or testnet scoring.
+3. See the [execution sequence](#8-execution-sequence) for scoped release gates and prerequisites.
 
 ## 1. Scope and definition of done
 

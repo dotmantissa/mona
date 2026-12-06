@@ -8,7 +8,7 @@ from .protocol import (
     BuildEvidence, CandidateOpening, ReferenceResult, ReleaseCore, WitnessCommit, WitnessReveal,
     WitnessSeat, candidate_commitment, witness_commitment,
 )
-from .trust import FixtureTrust
+from .trust import PinnedRoundTrust
 from .wire import Envelope, Message, ProtocolError, digest, identifier, require, timestamp
 
 QUORUM = 2
@@ -74,7 +74,7 @@ class QuorumReport(Message):
         return len(self.credits)
 
 
-def _build_evidence(trust: FixtureTrust, core: ReleaseCore, receipt: Receipt, *, evidence_id: str,
+def _build_evidence(trust: PinnedRoundTrust, core: ReleaseCore, receipt: Receipt, *, evidence_id: str,
                     intent_id: str, builder: str, workflow: str, rebuild_digest: str) -> BuildEvidence:
     envelope = receipt.evidence
     require(envelope is not None and envelope.id == evidence_id, "WRONG_BUILD_EVIDENCE_ID")
@@ -88,7 +88,7 @@ def _build_evidence(trust: FixtureTrust, core: ReleaseCore, receipt: Receipt, *,
     return evidence
 
 
-def _witness_seat(trust: FixtureTrust, message: WitnessCommit | WitnessReveal, receipt: Receipt,
+def _witness_seat(trust: PinnedRoundTrust, message: WitnessCommit | WitnessReveal, receipt: Receipt,
                   intent_id: str) -> WitnessSeat:
     require(message.intent_id == intent_id, "FOREIGN_INTENT")
     seat = trust.roster.seat(message.seat_id)
@@ -96,7 +96,7 @@ def _witness_seat(trust: FixtureTrust, message: WitnessCommit | WitnessReveal, r
     return seat
 
 
-def score(trust: FixtureTrust, signed_intent: Envelope, snapshot: RoundSnapshot) -> QuorumReport:
+def score(trust: PinnedRoundTrust, signed_intent: Envelope, snapshot: RoundSnapshot) -> QuorumReport:
     intent = trust.intent(signed_intent)
     intent_id, core, now = signed_intent.id, intent.core, snapshot.evaluated_at
     require(snapshot.intent_id == intent_id, "WRONG_SNAPSHOT_INTENT")

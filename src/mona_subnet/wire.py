@@ -86,6 +86,10 @@ def _decode[Record](schema: type[Record], value: object) -> Record:
     return value
 
 
+def decode_record[Record](schema: type[Record], raw: bytes) -> Record:
+    return _decode(schema, _parse(raw))
+
+
 class Message:
     __slots__ = ()
     wire_type: ClassVar[str]

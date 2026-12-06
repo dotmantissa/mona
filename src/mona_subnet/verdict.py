@@ -5,7 +5,7 @@ from enum import StrEnum
 
 from .protocol import WheelTarget
 from .scoring import QUORUM, QuorumReport
-from .trust import FixtureTrust
+from .trust import PinnedRoundTrust
 from .wire import Envelope, ProtocolError, digest, timestamp
 
 
@@ -65,7 +65,7 @@ class Decision:
 
 
 def decide(plan: PlanBinding, policy: PolicyAssessment, revocations: RevocationView,
-           trust: FixtureTrust, signed_intent: Envelope, signed_report: Envelope | None, *, now: int) -> Decision:
+           trust: PinnedRoundTrust, signed_intent: Envelope, signed_report: Envelope | None, *, now: int) -> Decision:
     timestamp(now)
     core = trust.core
 

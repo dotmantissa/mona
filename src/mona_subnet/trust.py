@@ -46,7 +46,7 @@ class Roster:
 
 
 @dataclass(frozen=True, slots=True)
-class FixtureTrust:
+class PinnedRoundTrust:
     core: ReleaseCore
     roster: Roster
     keys: Mapping[str, Ed25519PublicKey]

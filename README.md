@@ -11,7 +11,7 @@ Use CPython 3.12.12 on Linux x86-64 with glibc 2.34 or newer:
 ```bash
 base_python=$(realpath "$(command -v python3.12)")
 "$base_python" -m venv .venv
-.venv/bin/python -m pip --isolated install --only-binary=:all: --require-hashes -r requirements-phase1.txt
+.venv/bin/python -m pip --isolated install --only-binary=:all: --require-hashes -r requirements-dev.txt
 .venv/bin/python -m pytest -q
 ```
 
@@ -35,4 +35,4 @@ The suite rebuilds the owned wheel twice, builds a same-version alternate, and c
 
 ## Next phase
 
-The [implementation plan](MONA-IMPLEMENTATION-PLAN.md) defines the staged Upgrade Guard, Release Passport, receipts and Fleet Recall. Independent workers, live testnet weights, and a fair centralized-scheduler comparison are separate, unproven milestones. See [Release Witnesses](MONA-RELEASE-WITNESSES.md) for their acceptance criteria.
+The [implementation plan](docs/implementation-plan.md) defines the staged Upgrade Guard, Release Passport, receipts and Fleet Recall. Independent workers, live testnet weights, and a fair centralized-scheduler comparison are separate, unproven milestones. See [Release Witnesses](docs/release-witnesses.md) for their acceptance criteria.

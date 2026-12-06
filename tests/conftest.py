@@ -10,7 +10,7 @@ from mona_subnet.protocol import (
     BuildEvidence, CandidateOpening, ReferenceResult, ReleaseCore, ReleaseIntent, SubnetInstance, WheelTarget,
     WitnessCommit, WitnessReveal, WitnessSeat, candidate_commitment, witness_commitment,
 )
-from mona_subnet.trust import FixtureTrust, Roster
+from mona_subnet.trust import PinnedRoundTrust, Roster
 from mona_subnet.wire import sign
 
 ORIGINAL = "e45180eba182d4d80a4f0d8f409e0e8abdef0fdc120eb565f75429bc70ba960d"
@@ -32,7 +32,7 @@ class Clock:
 @dataclass
 class Actors:
     clock: Clock
-    trust: FixtureTrust
+    trust: PinnedRoundTrust
     private: dict
     path: Path
 
@@ -87,5 +87,5 @@ def actors(tmp_path):
         roster.id, 100, 200, 300, 500,
     )
     private = {key: Ed25519PrivateKey.generate() for key in roster.keys | {core.publisher}}
-    trust = FixtureTrust(core, roster, {key: pair.public_key() for key, pair in private.items()}, True)
+    trust = PinnedRoundTrust(core, roster, {key: pair.public_key() for key, pair in private.items()}, True)
     return Actors(Clock(), trust, private, tmp_path / "round.sqlite")

@@ -2,7 +2,7 @@
 
 Research snapshot: December 6, 2026. Mona was formerly Tripwire. This document proposes a build; it does not report a deployed product, an exploited system, or verified customer demand.
 
-For interfaces, milestones and acceptance tests, see [the implementation plan](MONA-IMPLEMENTATION-PLAN.md).
+For interfaces, milestones and acceptance tests, see [the implementation plan](implementation-plan.md).
 
 **Decision:** Keep the PyPI CI gate as the entry point, but make the product an upgrade and recall system for Bittensor operators. The operator should learn what can safely be promoted, stop a disputed candidate before it replaces the current service, and know which of their nodes received a release that was later revoked. Ship one complete Python operator path before adding registries or dashboards.
 
@@ -50,7 +50,7 @@ Scope: refreshed the [Taostats subnet directory](https://taostats.io/subnets): 1
 
 ## What the Mona subnet contributes
 
-**Miners produce independent rebuilds for supported pre-release artifacts, not duplicate public alerts.** The [Release Witness protocol](MONA-RELEASE-WITNESSES.md) supersedes the original public-report mechanism. A configured quorum reconstructs the exact wheel from authorized source before promotion. A result must satisfy the separate publisher and operator policy checks; a rebuild does not certify application safety. Neither a signed witness nor Bittensor weights can globally revoke a release.
+**Miners produce independent rebuilds for supported pre-release artifacts, not duplicate public alerts.** The [Release Witness protocol](release-witnesses.md) supersedes the original public-report mechanism. A configured quorum reconstructs the exact wheel from authorized source before promotion. A result must satisfy the separate publisher and operator policy checks; a rebuild does not certify application safety. Neither a signed witness nor Bittensor weights can globally revoke a release.
 
 Compare with [Google OSS Rebuild](https://github.com/google/oss-rebuild) for the rebuild primitive and a centralized scheduler with the same independent builders, quorum threshold, deadlines and budget for the network claim. Measure timely valid quorums and cost, not alert volume; if the scheduler ties, the subnet adds no demonstrated benefit. Customers still get guard and recall. Keep access to existing services and past receipts when witness evidence is unavailable; stale evidence should not bless fresh upgrades.
 
