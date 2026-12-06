@@ -28,7 +28,8 @@ class Inventory(Message):
         timestamp(self.generated_at)
         ids = {observation.id for observation in self.observations}
         require(len(ids) == len(self.observations), "DUPLICATE_INVENTORY_OBSERVATION")
-        require(all(observation.deployment == self.deployment and observation.observed_at <= self.generated_at
+        require(all(observation.profile == self.profile and observation.deployment == self.deployment
+                    and observation.observed_at <= self.generated_at
                     for observation in self.observations), "INVALID_INVENTORY_SCOPE")
         if self.current_id:
             digest(self.current_id)
@@ -38,7 +39,7 @@ class Inventory(Message):
 
 def snapshot(operator: Operator) -> Inventory:
     alias = operator.deployment.alias
-    history = operator.state.entries(alias)
+    history = operator.state.entries(operator.gate.profile, alias)
     current = next((entry for entry in reversed(history) if entry.observation.status == Status.ACTIVE), None)
     current_id = ""
     if current and current.release == release_pointer(Path(operator.deployment.root)) and operator.adapter.healthy(current.release):
@@ -88,5 +89,8 @@ def recall(profile: str, revocations: RevocationState, roster: Mapping[str, Auth
         if not fresh or not inventory.current_id:
             findings.append(Match(alias, "UNKNOWN", reason="CURRENT_INVENTORY_UNVERIFIED"))
         elif not matches:
-            findings.append(Match(alias, "NO_MATCH_IN_OBSERVATIONS"))
+            if now < revocations.expires_at:
+                findings.append(Match(alias, "NO_MATCH_IN_OBSERVATIONS"))
+            else:
+                findings.append(Match(alias, "UNKNOWN", reason="REVOCATION_FEED_STALE"))
     return tuple(findings)

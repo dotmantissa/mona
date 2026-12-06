@@ -62,6 +62,8 @@ class Decision:
     report_id: str | None
     evaluated_at: int
     expires_at: int | None
+    authority_mode: str = "LOCAL_PIN"
+    chain_block: str | None = None
 
 
 def decide(plan: PlanBinding, policy: PolicyAssessment, revocations: RevocationView,

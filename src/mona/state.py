@@ -22,6 +22,7 @@ class Status(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class Observation:
+    profile: str
     deployment: str
     role: str
     plan_id: str
@@ -32,6 +33,7 @@ class Observation:
     previous_active_id: str
 
     def __post_init__(self) -> None:
+        identifier(self.profile)
         identifier(self.deployment)
         identifier(self.role)
         digest(self.plan_id)
@@ -72,8 +74,9 @@ class State:
             if write or target == ":memory:":
                 connection.executescript("""
                     CREATE TABLE IF NOT EXISTS events (
-                        seq INTEGER PRIMARY KEY, deployment TEXT NOT NULL, observation BLOB NOT NULL);
-                    CREATE INDEX IF NOT EXISTS events_by_deployment ON events(deployment, seq);
+                        seq INTEGER PRIMARY KEY, profile TEXT NOT NULL, deployment TEXT NOT NULL,
+                        observation BLOB NOT NULL);
+                    CREATE INDEX IF NOT EXISTS events_by_scope ON events(profile, deployment, seq);
                     CREATE TABLE IF NOT EXISTS revocations (profile TEXT PRIMARY KEY, state BLOB NOT NULL);
                     CREATE TABLE IF NOT EXISTS policies (profile TEXT PRIMARY KEY, version INTEGER NOT NULL, id TEXT NOT NULL);
                     CREATE TABLE IF NOT EXISTS alerts (profile TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(profile,id));
@@ -83,15 +86,15 @@ class State:
                 connection.execute("BEGIN IMMEDIATE")
             yield connection
 
-    def entries(self, deployment: str) -> tuple[Entry, ...]:
+    def entries(self, profile: str, deployment: str) -> tuple[Entry, ...]:
         with self._connect() as connection:
             return tuple(decode_record(Entry, row[0]) for row in connection.execute(
-                "SELECT observation FROM events WHERE deployment = ? ORDER BY seq", (deployment,)))
+                "SELECT observation FROM events WHERE profile = ? AND deployment = ? ORDER BY seq", (profile, deployment)))
 
     def append(self, entry: Entry) -> None:
         with self._connect(write=True) as connection:
-            connection.execute("INSERT INTO events(deployment, observation) VALUES (?, ?)",
-                               (entry.observation.deployment, canonical(asdict(entry))))
+            connection.execute("INSERT INTO events(profile, deployment, observation) VALUES (?, ?, ?)",
+                               (entry.observation.profile, entry.observation.deployment, canonical(asdict(entry))))
 
     def floor_policy(self, profile: str, version: int, envelope_id: str, *, persist: bool) -> None:
         with self._connect(write=persist) as connection:

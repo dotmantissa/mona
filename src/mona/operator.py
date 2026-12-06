@@ -93,7 +93,7 @@ class Operator:
             if decision.outcome is not Outcome.ALLOW:
                 return Upgrade(decision)
             assert evidence is not None and evidence.report is not None
-            history = self.state.entries(self.deployment.alias)
+            history = self.state.entries(self.gate.profile, self.deployment.alias)
             active = next((entry for entry in reversed(history) if entry.observation.status == Status.ACTIVE), None)
             if ((history and history[-1].observation.status == Status.PROMOTING)
                     or release_pointer(root) != (active.release if active else None)):
@@ -108,7 +108,7 @@ class Operator:
                 return Upgrade(self._refuse(decision, error))
             prepare_release(release, plan.entrypoint)
             report = self.gate.trust.verify(evidence.report, QuorumReport, issuer=self.gate.trust.roster.validator)
-            entry = Entry(release.name, Observation(self.deployment.alias, self.deployment.role, plan.id,
+            entry = Entry(release.name, Observation(self.gate.profile, self.deployment.alias, self.deployment.role, plan.id,
                                                     evidence.report.id, plan.artifacts, self.clock(), Status.STAGED.value,
                                                     active.observation.id if active else ""), report.accepted)
             self.state.append(entry)
@@ -139,7 +139,7 @@ class Operator:
     def reconcile(self) -> Observation | None:
         root = Path(self.deployment.root)
         with serialize(root):
-            history = self.state.entries(self.deployment.alias)
+            history = self.state.entries(self.gate.profile, self.deployment.alias)
             if not history or history[-1].observation.status not in {Status.PROMOTING, Status.FAILED}:
                 return None
             entry = history[-1]

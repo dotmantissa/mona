@@ -3,6 +3,8 @@ from pathlib import Path
 import json
 import os
 import runpy
+import shlex
+import socket
 import subprocess
 import sys
 
@@ -10,7 +12,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import pytest
 
 from mona import operator as operator_module
-from mona.deployment import Deployment, await_health, release_pointer
+from mona.deployment import Deployment, PM2Adapter, await_health, release_pointer
 from mona.gate import Authority, Evidence, Gate
 from mona.models import Artifact, InstallPlan, PublisherPolicy, ReleasePassport
 from mona.operator import Operator
@@ -66,6 +68,14 @@ def owned_services(tmp_path, actors):
     (package / "__main__.py").write_text(
         'import json, os, time\nfrom pathlib import Path\n'
         'Path("ready").write_text(json.dumps({"pid": os.getpid(), "release": os.environ["MONA_RELEASE_ID"]}))\n'
+        'if os.getenv("MONA_TEST_PORT"):\n'
+        '    from http.server import BaseHTTPRequestHandler, HTTPServer\n'
+        '    class Handler(BaseHTTPRequestHandler):\n'
+        '        def do_GET(self):\n'
+        '            self.send_response(200 if self.path == "/health" else 404)\n'
+        '            self.end_headers()\n'
+        '            self.wfile.write(Path("ready").read_bytes())\n'
+        '    HTTPServer(("127.0.0.1", int(os.environ["MONA_TEST_PORT"])), Handler).serve_forever()\n'
         'while True: time.sleep(1)\n', encoding="utf-8")
     fixture = Path(__file__).parents[1] / "examples/rebuild-proof/prove.py"
     build = runpy.run_path(str(fixture))["build_wheel"]
@@ -76,7 +86,8 @@ def owned_services(tmp_path, actors):
 
     feed = [sign_bundle(1)]
 
-    def setup(alias, version, revision, *, alternate=False, reference=None, policy_version=1):
+    def setup(alias, version, revision, *, alternate=False, reference=None, policy_version=1,
+              pm2="/usr/bin/false", port=8000):
         source_config = (fixture.parent / "pyproject.toml").read_text().replace('"0.1.0"', f'"{version}"')
         (service / "pyproject.toml").write_text(source_config, encoding="utf-8")
         workspace = tmp_path / revision
@@ -84,7 +95,7 @@ def owned_services(tmp_path, actors):
         filename = next((workspace / "dist").glob("*.whl")).name
         root = tmp_path / alias
         adapter = adapters.setdefault(alias, LocalProcess(root))
-        deployment = Deployment(alias, "validator", str(root), "/usr/bin/false", alias, 8000)
+        deployment = Deployment(alias, "validator", str(root), pm2, alias, port)
         target = WheelTarget("mona-release-fixture", version, filename, "linux-x86_64")
         plan = InstallPlan(1, target.package, (Artifact("staged", target, artifact),), "mona_release_fixture", deployment.id)
         policy = sign(PublisherPolicy("fleet", policy_version, "publisher", "staged", plan.application,
@@ -135,7 +146,8 @@ def test_two_services_hold_and_recall_without_restart(owned_services):
     assert denied.decision.reason == "REFERENCE_DIGEST_MISMATCH"
     assert release_pointer(Path(peer.deployment.root)) == pointer
     assert peer.adapter.process.pid == old_pid and peer.adapter.restarts == 1
-    assert all(entry.observation.plan_id != alternate.id for entry in peer.state.entries("validator-b"))
+    assert all(entry.observation.plan_id != alternate.id for entry in peer.state.entries("fleet", "validator-b"))
+    assert not peer.state.entries("unrelated", "validator-b")
 
     exact = Revocation("exercise", good.app.sha256, "", "", "", "", "fixture-recall", hashed("exercise"))
     feed[0] = sign_bundle(2, (exact,))
@@ -153,6 +165,8 @@ def test_two_services_hold_and_recall_without_restart(owned_services):
         ("validator-a", "OBSERVED_AFFECTED", "CURRENT"), ("validator-b", "NO_MATCH_IN_OBSERVATIONS", ""),
         ("validator-unknown", "UNKNOWN", ""),
     ]
+    stale = recall("fleet", replace(revocations, expires_at=305), roster, signed_inventory, now=305, max_age=60)
+    assert stale[0].status == "OBSERVED_AFFECTED" and stale[1].reason == "REVOCATION_FEED_STALE"
     notification = findings[0].notification_id
     assert primary.state.claim_alert("fleet", notification)
     assert not primary.state.claim_alert("fleet", notification)
@@ -181,7 +195,7 @@ def test_revocation_arriving_during_staging_prevents_pointer_switch(owned_servic
     result = operator.upgrade(plan, incoming)
     assert result.decision.reason == "ACTIVE_REVOCATION"
     assert operator.adapter.restarts == 0 and release_pointer(Path(operator.deployment.root)) is None
-    assert [entry.observation.status for entry in operator.state.entries("validator-a")] == [Status.STAGED, Status.FAILED]
+    assert [entry.observation.status for entry in operator.state.entries("fleet", "validator-a")] == [Status.STAGED, Status.FAILED]
 
 
 def test_interrupted_promotion_is_reconciled_only_with_health(owned_services, monkeypatch):
@@ -196,7 +210,7 @@ def test_interrupted_promotion_is_reconciled_only_with_health(owned_services, mo
     monkeypatch.setattr(operator.adapter, "restart", interrupt)
     with pytest.raises(KeyboardInterrupt):
         operator.upgrade(plan, incoming)
-    assert operator.state.entries("validator-a")[-1].observation.status == Status.PROMOTING
+    assert operator.state.entries("fleet", "validator-a")[-1].observation.status == Status.PROMOTING
     assert operator.upgrade(plan, incoming).decision.reason == "RECONCILIATION_REQUIRED"
     release = release_pointer(Path(operator.deployment.root))
     assert await_health(operator.adapter, release, wait=5)
@@ -214,3 +228,32 @@ def test_passport_binds_exact_plan_and_rollbacks_stay_blocked(owned_services):
         operator.state.floor_policy("fleet", 2, hashed("conflicting policy"), persist=True)
     evidence[0] = replace(evidence[0], passport=None)
     assert not Path(operator.deployment.root).exists()
+
+
+@pytest.mark.skipif(not os.getenv("MONA_TEST_PM2"), reason="requires an explicitly installed PM2 executable")
+def test_pm2_launcher_and_health_against_owned_service(owned_services, tmp_path, monkeypatch):
+    setup, _, _ = owned_services
+    executable = str(Path(os.environ["MONA_TEST_PM2"]).absolute())
+    monkeypatch.setenv("PM2_HOME", str(tmp_path / "pm2"))
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+    operator, plan, incoming, _ = setup("validator-a", "0.1.0", "pm2", pm2=executable, port=port)
+    monkeypatch.setenv("MONA_TEST_PORT", str(port))
+    monkeypatch.setenv("PYTHONPATH", str(Path(__file__).parents[1] / "src"))
+    operator.adapter = PM2Adapter(operator.deployment)
+    script = tmp_path / "launch"
+    launcher = [sys.executable, "-m", "mona.cli", "launch", "--root", operator.deployment.root]
+    script.write_text("#!/bin/sh\nexec " + shlex.join(launcher) + "\n", encoding="utf-8")
+    script.chmod(0o700)
+
+    def pm2(*args, check=True):
+        return subprocess.run([executable, *args], capture_output=True, text=True, check=check, timeout=20)
+
+    try:
+        pm2("start", str(script), "--name", operator.deployment.process, "--interpreter", "none", "--no-autorestart")
+        result = operator.upgrade(plan, incoming, health_wait=10)
+        assert result.observation.status == Status.ACTIVE, result
+        assert operator.adapter.healthy(release_pointer(Path(operator.deployment.root)))
+    finally:
+        pm2("kill", check=False)

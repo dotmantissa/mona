@@ -14,7 +14,10 @@ import time
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from mona_subnet.verdict import Outcome
-from mona_subnet.wire import Envelope, ProtocolError, decode_record, hex_bytes, require, sign
+from mona_subnet.chain import WeightProposal, observe_weights, propose_weights
+from mona_subnet.experiment import Study, compare
+from mona_subnet.scoring import QuorumReport
+from mona_subnet.wire import Envelope, ProtocolError, canonical, decode_record, hex_bytes, require, sign
 
 from .config import Profile, bounded_read
 from .deployment import launch
@@ -28,7 +31,7 @@ from .wheels import inspect_plan, wheel_paths
 def _parser() -> ArgumentParser:
     parser = ArgumentParser(prog="mona", description="Witness-backed Python wheel release admission")
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("check", "upgrade", "doctor", "recall", "inventory", "reconcile", "revocations"):
+    for name in ("check", "upgrade", "doctor", "recall", "inventory", "reconcile", "revocations", "weights"):
         command = commands.add_parser(name)
         command.add_argument("--profile", type=Path, required=True)
         command.add_argument("--json", action="store_true")
@@ -48,6 +51,11 @@ def _parser() -> ArgumentParser:
         if name == "revocations":
             command.add_argument("action", choices=("import",))
             command.add_argument("--feed", type=Path, required=True)
+        if name == "weights":
+            command.add_argument("action", choices=("propose", "observe"))
+            command.add_argument("--proposal", type=Path)
+    study = commands.add_parser("compare")
+    study.add_argument("--study", type=Path, required=True)
     launcher = commands.add_parser("launch")
     launcher.add_argument("--root", type=Path, required=True)
     return parser
@@ -116,7 +124,37 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "launch":
             launch(args.root.absolute())
             return 0
+        if args.command == "compare":
+            _print(compare(decode_record(Study, bounded_read(args.study))))
+            return 0
         profile = Profile.read(args.profile)
+        if args.command == "weights":
+            now = int(time.time())
+            with profile.chain() as (reader, config):
+                if args.action == "propose":
+                    operator = profile.operator()
+                    evidence = profile.evidence()
+                    require(evidence.report is not None, "REPORT_MISSING")
+                    settings = profile.data["weights"]
+                    proposal = propose_weights(reader, operator.gate.trust, evidence.intent, evidence.report,
+                                               settings["validator"], settings["seats"], now=now, max_age=config["max_age"])
+                    sys.stdout.buffer.write(canonical(asdict(proposal)))
+                else:
+                    require(args.proposal is not None, "WEIGHT_PROPOSAL_MISSING")
+                    proposal = decode_record(WeightProposal, bounded_read(args.proposal))
+                    operator = profile.operator()
+                    evidence = profile.evidence()
+                    trust = operator.gate.trust
+                    trust.intent(evidence.intent)
+                    require(evidence.report is not None and (proposal.subnet, proposal.intent_id, proposal.report_id)
+                            == (trust.core.subnet, evidence.intent.id, evidence.report.id), "FOREIGN_WEIGHT_PROPOSAL")
+                    report = trust.verify(evidence.report, QuorumReport, issuer=trust.roster.validator)
+                    settings = profile.data["weights"]
+                    require(report.intent_id == proposal.intent_id and proposal.validator_hotkey == settings["validator"]
+                            and set(proposal.hotkeys) == {settings["seats"][credit.seat_id] for credit in report.credits},
+                            "FOREIGN_WEIGHT_PROPOSAL")
+                    _print(asdict(observe_weights(reader, proposal, now=now, max_age=config["max_age"])))
+            return 0
         if args.command == "revocations":
             _ingest(profile, args.feed)
             return 0

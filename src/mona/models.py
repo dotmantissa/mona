@@ -48,6 +48,17 @@ class InstallPlan:
 class DependencyPolicy:
     artifact: Artifact
     attest_required: bool
+    repository: str = ""
+    workflow: str = ""
+    environment: str = ""
+
+    def __post_init__(self) -> None:
+        if self.attest_required:
+            require(self.artifact.registry == "pypi" and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+",
+                    self.repository) is not None and re.fullmatch(r"[A-Za-z0-9_.-]+\.ya?ml", self.workflow) is not None,
+                    "UNSUPPORTED_REGISTRY_PUBLISHER")
+        else:
+            require(not any((self.repository, self.workflow, self.environment)), "UNEXPECTED_REGISTRY_PUBLISHER")
 
 
 @dataclass(frozen=True, slots=True)

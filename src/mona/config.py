@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from contextlib import contextmanager
 from pathlib import Path
 import time
 import tomllib
@@ -8,12 +9,14 @@ import tomllib
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from mona_subnet.protocol import ReleaseCore
+from mona_subnet.chain import ChainUnavailable, SignedOwnerPolicy, SubstrateReader, verify_binding
 from mona_subnet.trust import PinnedRoundTrust, Roster
 from mona_subnet.wire import Envelope, ProtocolError, decode_record, hex_bytes, identifier, require
 
 from .deployment import Deployment, PM2Adapter
 from .gate import Authority, Evidence, Gate
 from .operator import Operator
+from .registry import AttestationUnavailable, verify_pypi
 from .state import State
 
 
@@ -44,7 +47,8 @@ class Profile:
     def read(cls, path: Path) -> Profile:
         data = tomllib.loads(bounded_read(path).decode("utf-8"))
         expected = {"id", "state", "wheelhouse", "deployment", "authority", "round", "keys", "documents"}
-        require(expected <= set(data) <= expected | {"fleet", "sdk_major", "inventory_max_age"}, "INVALID_PROFILE_FIELDS")
+        require(expected <= set(data) <= expected | {"fleet", "sdk_major", "inventory_max_age", "chain", "weights", "attestations"},
+                "INVALID_PROFILE_FIELDS")
         identifier(data["id"])
         return cls(path.resolve(), data)
 
@@ -87,6 +91,21 @@ class Profile:
         return Evidence(self.document("intent"), self.document("policy"), self.document("passport", optional=True),
                         self.document("report", optional=True))
 
+    @contextmanager
+    def chain(self):
+        config = self.data.get("chain")
+        require(config is not None and set(config) == {"url", "owner", "statement", "max_age"}, "CHAIN_PROFILE_MISSING")
+        try:
+            reader = SubstrateReader(config["url"])
+        except ProtocolError:
+            raise
+        except (ImportError, OSError, TimeoutError) as error:
+            raise ChainUnavailable("CHAIN_CLIENT_UNAVAILABLE") from error
+        try:
+            yield reader, config
+        finally:
+            reader.close()
+
     def operator(self) -> Operator:
         config = self.data["round"]
         require(set(config) == {"core", "roster", "candidate_embargoed"}, "INVALID_ROUND_PROFILE")
@@ -98,5 +117,22 @@ class Profile:
                 {key.public_bytes_raw() for key in keys.values()}, "SHARED_OPERATOR_SIGNER")
         trust = PinnedRoundTrust(core, roster, keys, config["candidate_embargoed"])
         deployment = self.deployment
-        return Operator(Gate(self.data["id"], authority, trust), self.state, deployment, PM2Adapter(deployment),
+
+        def chain_binding(policy_id, now):
+            with self.chain() as (reader, chain):
+                try:
+                    proof = decode_record(SignedOwnerPolicy, bounded_read(self.path(chain["statement"])))
+                except OSError as error:
+                    raise ChainUnavailable("OWNER_POLICY_UNAVAILABLE") from error
+                return verify_binding(reader, proof, core.subnet, chain["owner"], policy_id, now, chain["max_age"])
+
+        def verify_registry(pin):
+            try:
+                data = bounded_read(self.path(self.data["attestations"][pin.artifact.target.package]))
+            except (OSError, KeyError) as error:
+                raise AttestationUnavailable("REGISTRY_PROVENANCE_MISSING") from error
+            verify_pypi(pin, data)
+
+        gate = Gate(self.data["id"], authority, trust, chain_binding if "chain" in self.data else None, verify_registry)
+        return Operator(gate, self.state, deployment, PM2Adapter(deployment),
                         self.evidence, lambda: self.document("revocations", optional=True), lambda: int(time.time()))

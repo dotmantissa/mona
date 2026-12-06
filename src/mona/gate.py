@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from mona_subnet.trust import PinnedRoundTrust
+from mona_subnet.chain import ChainUnavailable, SubnetBinding
 from mona_subnet.verdict import Decision, Outcome, PlanBinding, PolicyAssessment, RevocationView, decide
 from mona_subnet.wire import Envelope, ProtocolError, require, verify
 
-from .models import InstallPlan, PublisherPolicy, ReleasePassport
+from .models import DependencyPolicy, InstallPlan, PublisherPolicy, ReleasePassport
+from .registry import AttestationUnavailable
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +37,8 @@ class Gate:
     profile: str
     authority: Authority
     trust: PinnedRoundTrust
+    chain: Callable[[str, int], SubnetBinding] | None = None
+    verify_registry: Callable[[DependencyPolicy], None] | None = None
 
     def policy(self, evidence: Evidence) -> PublisherPolicy:
         policy = self.authority.verify(evidence.policy, PublisherPolicy)
@@ -62,9 +67,27 @@ class Gate:
                     == (evidence.intent.id, evidence.policy.id, plan.id, plan.app.sha256), "PASSPORT_BINDING_MISMATCH")
         except ProtocolError as error:
             return replace(decision, reason=str(error))
-        if any(pin.attest_required for pin in policy.dependencies):
-            return replace(decision, outcome=Outcome.UNKNOWN, reason="REGISTRY_ATTESTATION_UNVERIFIED")
+        for pin in policy.dependencies:
+            if pin.attest_required:
+                if self.verify_registry is None:
+                    return replace(decision, outcome=Outcome.UNKNOWN, reason="REGISTRY_ATTESTATION_UNVERIFIED")
+                try:
+                    self.verify_registry(pin)
+                except AttestationUnavailable as error:
+                    return replace(decision, outcome=Outcome.UNKNOWN, reason=str(error))
+                except ProtocolError as error:
+                    return replace(decision, reason=str(error))
+        expiry = min(policy.expires_at, passport.expires_at)
+        checked = None
+        if self.chain is not None:
+            try:
+                checked = self.chain(evidence.policy.id, now)
+            except ChainUnavailable as error:
+                return replace(decision, outcome=Outcome.UNKNOWN, reason=str(error))
+            except ProtocolError as error:
+                return replace(decision, reason=str(error))
+            expiry = min(expiry, checked.expires_at)
         binding = PlanBinding(plan.id, evidence.intent.id, plan.app.target, plan.app.sha256)
-        assessment = PolicyAssessment(binding, evidence.policy.id, min(policy.expires_at, passport.expires_at),
-                                      Outcome.ALLOW)
-        return decide(binding, assessment, revocations, self.trust, evidence.intent, evidence.report, now=now)
+        assessment = PolicyAssessment(binding, evidence.policy.id, expiry, Outcome.ALLOW)
+        decision = decide(binding, assessment, revocations, self.trust, evidence.intent, evidence.report, now=now)
+        return replace(decision, authority_mode="CHAIN_VERIFIED", chain_block=checked.head.block) if checked else decision
