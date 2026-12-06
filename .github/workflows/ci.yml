@@ -19,7 +19,7 @@ jobs:
       - name: Install hash-locked wheels
         run: >-
           python -m pip --isolated install --only-binary=:all: --require-hashes -r requirements-dev.txt
-      - name: Verify journal, scoring, verdicts and real fixture digests
+      - name: Verify protocol, staging, activation, and recall
         run: python -m pytest -q
       - name: Verify package builds
         run: python -m pip --isolated wheel --no-build-isolation --no-deps --wheel-dir dist .

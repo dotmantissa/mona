@@ -1,0 +1,78 @@
+# Operator Runbook
+
+## Trust Inputs
+
+Run Mona in a trusted Python environment with `pip` available. Use an unprivileged account and a private state directory; keep the input configuration and approved public keys outside the candidate publisher’s control. The reference deployment uses local files for delivery. Populate the wheelhouse with the exact staged publisher wheel and the already-resolved registry wheels; Mona does not resolve dependencies or fetch wheel URLs.
+
+The lock is canonical JSON for `InstallPlan` in `src/mona/models.py`. Generate it using `canonical(asdict(plan))`; do not hand-edit or reformat signed messages. Artifacts are sorted by normalized package name, one per selected package, including the application. Generate `adapter_digest` using `Deployment.id` from the exact deployment configuration (paths are absolute after profile resolution). Set `entrypoint` to the module that will be launched with `python -I -m`.
+
+The following profile shows the fields, not deployable keys or demo credentials:
+
+```toml
+id = "validator-fleet"
+state = "state/mona.sqlite"
+wheelhouse = "incoming"
+inventory_max_age = 3600
+sdk_major = 11
+
+[deployment]
+alias = "validator-a"
+role = "validator"
+root = "/absolute/private/service-state"
+pm2 = "/absolute/path/to/pm2"
+process = "validator-a"
+health_port = 17001
+
+[authority]
+issuer = "operator"
+key = "<32-byte Ed25519 public key in lowercase hex>"
+
+[round]
+core = "trust/release-core.json"
+roster = "trust/roster.json"
+candidate_embargoed = true
+
+[keys]
+publisher = "<publisher public key>"
+# Add the enrolled participant, workflow, reference and validator keys from the roster.
+
+[documents]
+intent = "release/intent.json"
+policy = "trust/policy.json"
+passport = "release/passport.json"
+report = "release/quorum.json"
+revocations = "trust/revocations.json"
+
+[fleet.validator-a]
+issuer = "validator-a-receipt"
+key = "<node receipt public key>"
+```
+
+Issue the documents in order. The operator key signs `PublisherPolicy`; its signed envelope ID and version go into `ReleaseCore`. The publisher commits to the candidate in `ReleaseIntent`, then signs `ReleasePassport` binding the intent, policy, complete plan and exact candidate digest. The reference and witnesses produce the quorum; the enrolled validator signs `QuorumReport`. Use the versioned Ed25519 `sign` and `Envelope.to_bytes()` API from `mona_subnet.wire`. The operator must verify candidate custody and set `candidate_embargoed` only if no enrolled witness could access the candidate before commit-close.
+
+Bootstrap revocations with a signed, unexpired `RevocationBundle` version `1`, which may be empty. Apply each successive version in sequence; never replace the journal with a lower-version snapshot. Expiration blocks new promotions, but does not erase known revocations. A fresh, authorized later release must explicitly reverse a revocation by ID. A registry yank is not a security recall; represent it through upstream dependency policy, not an invented revocation.
+
+To require native dependency provenance, install `mona-release-guard[registry]` in the trusted environment and pin the registry `pypi`, repository, workflow filename, and optional environment in `DependencyPolicy`. Put the corresponding PEP 740 provenance JSON at the path in `[attestations]`, keyed by normalized package name. Mona verifies the publish attestation offline with the pinned identity and exact artifact digest; it does not implicitly trust the publisher listed by a provenance bundle.
+
+## Stage and Promote
+
+1. Register the service in PM2 using the absolute `mona` executable with `launch --root /absolute/private/service-state`, one forked instance, and operator-owned environment settings. An absent `current` pointer prevents startup until the first successful promotion attempt. Do not run a second updater for the same deployment.
+2. Implement the loopback `/health` endpoint. It must return HTTP 200 with `{"release":"<MONA_RELEASE_ID>","pid":1234}` from the running instance. Mona also matches the release ID in the registered process’s environment. Run in shadow mode first and inspect `mona check` results.
+3. Use `upgrade --promote` only after opting in. Anything other than `ALLOW` before activation leaves the pointer and process alone. If the activation itself fails after switching, Mona reports `ACTIVATION_UNCONFIRMED`; it does not assert that the prior service still runs.
+4. After a crash, run `mona reconcile --profile ops.toml`. If PM2 and the health endpoint prove the selected release, Mona records the observed activation. If an interruption preceded the switch and the prior release is still proven active, it records the attempt as failed. Otherwise, investigate the PM2 process, pointer, and journal; never bypass fresh policy validation to recover to an older wheel.
+
+The launcher does not sandbox application code. Give the running service only the access it needs; the demo’s PM2 account and local stage are not a security boundary against a malicious process under that same UID. An automatic PM2 restart of an already-active pointer is not a new authorization and is outside Fleet Recall’s guarded install path.
+
+## Fleet Recall
+
+Export only for explicitly enrolled aliases. The node signing key is 32 bytes in lowercase hex, in an owner-only regular file. Keep it outside the repository. Deliver signed snapshots under `ALIAS.json` on the aggregator. `recall` uses the last accepted revocation journal; run `revocations import` to refresh it. JSON includes feed freshness; `--csv` exports observations. `--notify` prints a human-readable alert to stderr at most once per revocation and receipt in that journal. Unknown aliases, stale evidence, or unavailable current observations cannot prove a negative.
+
+## PM2 Smoke Test
+
+Set `MONA_TEST_PM2` to the absolute path of a trusted PM2 executable and run:
+
+```bash
+MONA_TEST_PM2=/absolute/path/to/pm2 .venv/bin/python -m pytest -q tests/test_operator.py
+```
+
+The test creates a temporary PM2 home and owned process, checks the actual PID and release on loopback, and stops the temporary daemon. It does not touch your existing PM2 instance.

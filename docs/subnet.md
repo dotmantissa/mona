@@ -1,0 +1,46 @@
+# Subnet Runbook
+
+## Witnesses
+
+Enroll three assigned administrative groups with one qualifying result each, a separate reference verifier, and an authorized validator report signer. Distinct keys do not establish independence. Run approved source and recipe builds on separately controlled workers with pinned inputs, bounded runtime and no production secrets. The build runner and its isolation are deployment responsibilities; Mona never accepts a shell command from an intent or executes a candidate wheel on a witness.
+
+The workflow signs `BuildEvidence` using its enrolled role. `commit_build` verifies exact output bytes against that evidence and durably spools the signed reveal before returning a commitment. It uses a fresh secret nonce for each work item. `reveal_build` releases that opening only inside the reveal window; the verifier must also freeze its durable commit set before accepting it. Use `RoundJournal`, `score`, and the enrolled validator key to process and sign the final report.
+
+## Owner Binding and Weights
+
+Install the optional `mona-release-guard[chain]` dependencies in a separate trusted environment for chain reads. Add these fields to the operator profile:
+
+```toml
+[chain]
+url = "wss://your-reviewed-testnet-rpc"
+owner = "<expected SS58 owner account>"
+statement = "trust/owner-policy.json"
+max_age = 60
+
+[weights]
+validator = "<enrolled validator hotkey>"
+
+[weights.seats]
+seat-a = "<witness hotkey>"
+seat-b = "<witness hotkey>"
+seat-c = "<witness hotkey>"
+```
+
+Pin the authorized genesis hash and derive the registration ID with `framed_hash("subnet-registration", [genesis, netuid, registration_height])`. The owner signs `OwnerPolicy.payload()` with the expected SR25519 account and delivers canonical `SignedOwnerPolicy`. That statement binds the exact policy ID to the registration. A fresh finalized read must agree on genesis, active registration, and current owner; possible storage defaults are checked for actual presence. Omitting `[chain]` leaves the operator deliberately in `LOCAL_PIN` mode.
+
+```bash
+mona weights --profile ops.toml propose > proposal.json
+mona weights --profile ops.toml observe --proposal proposal.json
+```
+
+The proposal includes the finalized head, UID/hotkey mappings, validator permit check, runtime weight limits and commit/reveal mode, and exact intent/report links. This command never opens a wallet or broadcasts. A funded, permitted testnet validator must submit through the official Bittensor interface with the applicable mode. Save the extrinsic, successful finalized events, and observation together; matching later storage does not by itself prove which extrinsic set it. Stop if runtime storage or weight rules differ from the verified adapter contracts.
+
+## Matched Comparison
+
+Freeze `Design` and its cases before enrollment. Give the strongest centralized scheduler the same builders, assignment limit, deadline, build/reference inputs, and budget as the network. Keep ordinary runs distinct from fault drills. Record the referenced evidence for both `Trial` entries per case with the same input fingerprint and authorized candidate truth.
+
+```bash
+mona compare --study study.json
+```
+
+The report separates unsupported cases, timely qualifying quorums, false approvals, enrollment time, and costs including independent reference and validation. A tie does not demonstrate a network benefit. Local fixtures check the evaluator; they are not collected comparison results.
