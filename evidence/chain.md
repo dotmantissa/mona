@@ -31,8 +31,11 @@ The delay was the scheduled timelock, not a failed extrinsic. When the pulse bec
 
 ## Automated Validator Commitment
 
-The packaged validator completed a separate same-host round with two credits and submitted through Bittensor SDK 11.3.8. The [captured receipt](neuron-testnet-677.json) records a finalized commitment at block `8,600,719` (`ad0613c0515f39b94da15246a1e065539660042ffd992fd6a335cde5bc6e3887`), extrinsic `0xf98f2cc8d532096e11ec95a4bd6f7218697df3247306d957824e0dd47ed0e594`. The audit matched the ciphertext hash, drand round `34583411`, successful extrinsic, and runtime queue entry. The earliest pulse time was **11:39:57 Lagos** on Dec 6, 2026; it was not a finality estimate. This receipt proves commitment, not application. No subnet parameters changed.
+The packaged validator completed a separate same-host round with two credits and submitted through Bittensor SDK 11.3.8. The [captured receipt](neuron-testnet-677.json) records the finalized commitment at block `8,600,719` (`ad0613c0515f39b94da15246a1e065539660042ffd992fd6a335cde5bc6e3887`), extrinsic `0xf98f2cc8d532096e11ec95a4bd6f7218697df3247306d957824e0dd47ed0e594`. The audit matched the ciphertext hash, drand round `34583411`, successful extrinsic, and runtime queue entry. No subnet parameters changed.
+
+The chain emitted `WeightsSet(677, 0)` followed by `TimelockedWeightsRevealed` at block `8,600,944` (`60e2c516225cd06c33e12461c4b2706e31fb048d73e4a567d549744d2acd1201`), at **11:40:24 Lagos** on December 6, 2026. The monitor timed out after the host hibernated, so a read-only replay verified application after wake. `mona weights observe` exited `0` against the signed round and confirmed exactly `[(1, 65535), (2, 65535)]`. `LastUpdate` pointed to this commitment both before and at application. No transaction was resubmitted.
 
 ```bash
-.venv/bin/python scripts/audit_testnet.py --neuron-commit evidence/neuron-testnet-677.json
+.venv/bin/python scripts/audit_testnet.py --neuron-commit evidence/neuron-testnet-677.json \
+  --application-block 60e2c516225cd06c33e12461c4b2706e31fb048d73e4a567d549744d2acd1201
 ```

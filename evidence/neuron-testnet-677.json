@@ -36,7 +36,7 @@
     "index": 6
   },
   "netuid": 677,
-  "status": "FINALIZED_COMMIT_ONLY",
+  "status": "FINALIZED_APPLICATION",
   "submission": {
     "ciphertext": "4b4e193e6508bdefbef1d58e91b9d6cc5218e0f8ef335ef6d11dcd4c7459a05d",
     "extrinsic": "f98f2cc8d532096e11ec95a4bd6f7218697df3247306d957824e0dd47ed0e594",
@@ -69,5 +69,112 @@
       ]
     },
     "reveal_round": 34583411
-  }
+  },
+  "round": {
+    "intent": {
+      "issuer": "publisher",
+      "payload": "{\"body\":{\"candidate_commitment\":\"6f172961eec39762e6ac4649c8c2de355a5e0161a2742f0769bc7070f0941f6d\",\"core\":{\"build_inputs\":\"028e984950c70d6d007fc5400eb647834467395e2695152e34868982b18bd417\",\"commit_close\":1796550889,\"expires_at\":1796551782,\"frozen_at\":1796550883,\"policy_digest\":\"73296e46c93575e45a6a18e54d6c099c0fd8bbc612364cd72248c11db4a65c1d\",\"policy_version\":1,\"publisher\":\"publisher\",\"recipe\":\"6c534ebcf03e23ba7b452dbd519d69c8e93659d1b65316ef11cdd07ca05a7df9\",\"reveal_close\":1796550893,\"roster_id\":\"d76e704eb0270f80b48cc320acdd9f83500aa24576b482cf634e6296cd6b1a41\",\"round_id\":\"owned-1\",\"source_bundle\":\"4e003f1d188a3cec9daccdb0684261ef0cca1dab727bdf30e4a6e40fdd0dd89a\",\"source_revision\":\"repo-wheel-fixture\",\"subnet\":{\"genesis\":\"8f9cf856bf558a14440e75569c9e58594757048d7b3a84b5d25f6bd978263105\",\"netuid\":677,\"registration\":\"b97442129d0ce86540f3532bde675f9912cc9191fb903092b4d9a04bfbd2a39b\"},\"target\":{\"filename\":\"mona_release_fixture-0.1.0-py3-none-any.whl\",\"package\":\"mona-release-fixture\",\"platform\":\"linux-x86_64\",\"version\":\"0.1.0\"},\"toolchain\":\"ecee024b92fbab0b88802cf19e42c203409e7064eb6db92387b672ccfcdc9e47\"}},\"issuer\":\"publisher\",\"type\":\"mona/release-intent\",\"version\":1}",
+      "signature": "a92971c719e246c6cc4b8ef112c62a94023c19f7e5e5438f4d0d7ccae3101e48750b9c305fc8a4df0d628d00aa56633d75b3c28f8ffc54616e286b0dc199fe0a"
+    },
+    "roster": {
+      "reference": "reference",
+      "reference_workflow": "reference-workflow",
+      "seats": [
+        {
+          "group": "group-a",
+          "participant": "alpha-participant",
+          "seat_id": "alpha",
+          "workflow": "alpha-workflow"
+        },
+        {
+          "group": "group-a",
+          "participant": "alpha-clone-participant",
+          "seat_id": "alpha-clone",
+          "workflow": "alpha-clone-workflow"
+        },
+        {
+          "group": "group-bravo",
+          "participant": "bravo-participant",
+          "seat_id": "bravo",
+          "workflow": "bravo-workflow"
+        },
+        {
+          "group": "group-charlie",
+          "participant": "charlie-participant",
+          "seat_id": "charlie",
+          "workflow": "charlie-workflow"
+        }
+      ],
+      "validator": "validator",
+      "version": 1
+    },
+    "keys": {
+      "alpha-clone-participant": "f79f380904d8e04e341670f26e5ff9b55365aff12c5ba150e7c3e330552015dd",
+      "alpha-clone-workflow": "34bd17b506074bc76eab06863410cafd5e4a322c4fec3933ad7f4b755d268875",
+      "alpha-participant": "fcf422ed9b0e2bcfb2d2aef704ae227f00c6fa928b5764610c698410076ecf6d",
+      "alpha-workflow": "e65eaab29c447af74da06290f88894ab430a6b08ae6a41e4a3997ac776a510da",
+      "bravo-participant": "0c7dcb29dfe89f2b0047b55d843643d65888c361751df22d2e50c3e7284584d4",
+      "bravo-workflow": "0557d5aef676c4d7460581b1acef8955c6ccfdd8aff5838500ec6d25a151e442",
+      "charlie-participant": "e6074e6f3795b48a05f39d5902f900711a0fa142d8b0b7ebedf51e32a0cf5a45",
+      "charlie-workflow": "09684a763bffc60146c8bec1106ecdd2bcf6a11eff2931a882786d7ef9dcb4a9",
+      "publisher": "aebddafcf96408d6ffeedb558f9d42ad005a5feccd3e434b0528cae1de1543b9",
+      "reference": "ebc31cababa3facbe823e26d2390d1c1d4e98bd7743e0457168e09d97a952748",
+      "reference-workflow": "456513b57ac27b8e5e9710b469b75b8918e97a6fa87bf2badf3bafe12534bfdc",
+      "validator": "bd7a8d84460ec01a80b462c2d0d226c7d7151618d533cb2285ba0c4dc9fdc044"
+    },
+    "seats": {
+      "alpha": "5DtjT4rVCkZH4sHLdso4Uqe2adWrE2TNSSsMixqXHwh5yfh2",
+      "bravo": "5FnDEJSEfsQUrKjtnZcvrMuVfeRKZgguu7yXnHDu7ynn2vrM"
+    },
+    "report": {
+      "issuer": "validator",
+      "payload": "{\"body\":{\"accepted\":[\"1603585920e58c0535daa9a8e6346986e1f3b1d94950277c08be405b5d35dd1b\",\"2072575fb5f585ba90f48e051a46f7c41b6ff1d168893f29f07dc4d63618e206\",\"4400d3893ccde5b74e95f26ec20076d1382a3ce7ffb6d0d03f8f75c42e9b7fb6\",\"7115a2890a9e0c5c0db2f3fb633fdf9f4bb34bab484ed2fe58df6bc08de811ce\",\"8b2fb95ce066f50c5ff6ee9c18149d208708409353e007d0e81a32a5f07474ad\",\"c07924987523c6ddd1aa10d33e8fa64816192823571f6495fdfee6c0bbdc0729\",\"c9e5bd7dd5677a23c9caa86adcdd8137b43aca979afc097afa82d14c0f721c17\",\"ef09d18a116d61759e0133ee063aa00595cde6bdd248a1074b8fd7c9d64deb6a\",\"ef4eb82799d86cce887e01cf9c85dff3c5a818cc4ac8c9974ee6e9601551dbe7\"],\"candidate_digest\":\"e45180eba182d4d80a4f0d8f409e0e8abdef0fdc120eb565f75429bc70ba960d\",\"credits\":[{\"group\":\"group-a\",\"seat_id\":\"alpha\",\"witness_evidence\":\"ef4eb82799d86cce887e01cf9c85dff3c5a818cc4ac8c9974ee6e9601551dbe7\"},{\"group\":\"group-bravo\",\"seat_id\":\"bravo\",\"witness_evidence\":\"c9e5bd7dd5677a23c9caa86adcdd8137b43aca979afc097afa82d14c0f721c17\"}],\"evaluated_at\":1796550893,\"expires_at\":1796551782,\"intent_id\":\"8dcb4fd124133664da593149b40246711186f12b909e41d37e804098d984eb70\",\"reason\":\"QUORUM_PRESENT\",\"reference_digest\":\"e45180eba182d4d80a4f0d8f409e0e8abdef0fdc120eb565f75429bc70ba960d\",\"rejected\":[]},\"issuer\":\"validator\",\"type\":\"mona/quorum-report\",\"version\":1}",
+      "signature": "ec3cea3b56b55511b7bdd9f90818d597a6aab91c83bd89ca8063d2896fdb4668773dbe7f99ffcc96ffeec0b74089f0bc13bbc67abada06425d43412348971708"
+    }
+  },
+  "application": {
+    "events": [
+      {
+        "attributes": [
+          677,
+          0
+        ],
+        "extrinsic": null,
+        "name": "WeightsSet",
+        "pallet": "SubtensorModule"
+      },
+      {
+        "attributes": [
+          677,
+          "5EsgpSHgZUSazQbZAi93cfG2e4NhGtvM6nnk3Dv92knvgRJw"
+        ],
+        "extrinsic": null,
+        "name": "TimelockedWeightsRevealed",
+        "pallet": "SubtensorModule"
+      }
+    ],
+    "observation": {
+      "exit_code": 0,
+      "output": {
+        "block": "60e2c516225cd06c33e12461c4b2706e31fb048d73e4a567d549744d2acd1201",
+        "confirmation_event": 2,
+        "height": 8600944,
+        "intent_id": "8dcb4fd124133664da593149b40246711186f12b909e41d37e804098d984eb70",
+        "proposal_id": "7b22dc9b8d51602cba67cfc387e92f12bc6a98a363f73b28dff0d7f010e11e95",
+        "report_id": "6b8096e1f2cfa1e0e4c3353e2cf940f98d7fc355681634f311d234145ab219f1",
+        "weights": [
+          [
+            1,
+            65535
+          ],
+          [
+            2,
+            65535
+          ]
+        ],
+        "weights_set_event": 1
+      }
+    }
+  },
+  "finalized_height_at_replay": 8604342
 }

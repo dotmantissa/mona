@@ -49,23 +49,22 @@ def _extrinsic(reader, claim, name, event_name, attributes):
     return extrinsic, {**claim, "call": name, "event": asdict(matching[0]), "system_event": asdict(success[0])}
 
 
-def _observe(bundle, block):
+def _observe(bundle, block, max_age=120):
     with TemporaryDirectory(prefix="mona-testnet-audit-") as directory:
         work = Path(directory)
         proof = bundle["round"]
         proposal = proof["proposal"]
         core = json.loads(proof["intent"]["payload"])["body"]["core"]
-        inputs = {**{name: proof[name] for name in ("intent", "report", "policy", "roster", "proposal")}, "core": core}
+        inputs = {**{name: proof[name] for name in ("intent", "report", "roster", "proposal")}, "core": core}
         for name, data in inputs.items():
             (work / f"{name}.json").write_bytes(canonical(data))
         sections = {
-            "deployment": {"alias": "audit", "role": "validator", "root": str(work / "deployment"),
-                           "pm2": "/usr/bin/false", "process": "audit", "health_port": 17001},
-            "authority": {"issuer": proof["policy"]["issuer"], "key": proof["operator_key"]},
+            "deployment": {},
+            "authority": {},
             "round": {"candidate_embargoed": True, "core": "core.json", "roster": "roster.json"},
             "keys": proof["keys"],
-            "documents": {name: f"{name}.json" for name in ("intent", "policy", "report")},
-            "chain": {"url": ENDPOINT, "owner": "not-used-by-weights-command", "statement": "unused", "max_age": 120},
+            "documents": {name: f"{name}.json" for name in ("intent", "report")},
+            "chain": {"url": ENDPOINT, "owner": "not-used-by-weights-command", "statement": "unused", "max_age": max_age},
             "weights": {"validator": proposal["validator_hotkey"]},
             "weights.seats": proof["seats"],
         }
@@ -183,7 +182,7 @@ def audit(bundle, snapshot_height, application_block):
         reader.close()
 
 
-def audit_neuron_commit(evidence):
+def audit_neuron_commit(evidence, application_block=None):
     submission = decode_record(Submission, canonical(evidence["submission"]))
     proposal = submission.proposal
     require(proposal.subnet.genesis == GENESIS and proposal.subnet.netuid == NETUID and proposal.commit_reveal,
@@ -208,8 +207,21 @@ def audit_neuron_commit(evidence):
         require(not any(event.pallet == "SubtensorModule" and event.name == "WeightsSet" and event.extrinsic == claim["index"]
                         for event in reader.events(block)), "UNEXPECTED_WEIGHT_APPLICATION_IN_COMMIT_EXTRINSIC")
         seconds = QUICKNET_GENESIS + (submission.reveal_round - 1) * QUICKNET_PERIOD
-        return {"netuid": NETUID, "status": "FINALIZED_COMMIT_ONLY", "commitment": receipt, "epoch": epoch,
-                "drand_not_before_utc": datetime.fromtimestamp(seconds, UTC).isoformat(), "finalized_height": head.height}
+        result = {"netuid": NETUID, "status": "FINALIZED_COMMIT_ONLY", "commitment": receipt, "epoch": epoch,
+                  "drand_not_before_utc": datetime.fromtimestamp(seconds, UTC).isoformat(), "finalized_height": head.height}
+        if application_block:
+            proof = {**evidence["round"], "proposal": asdict(proposal)}
+            observation = _observe({"round": proof}, application_block, max_age=180)
+            require(observation["exit_code"] == 0, f"APPLICATION_OBSERVATION_FAILED: {observation['output']}")
+            applied = observation["output"]
+            require(claim["height"] < applied["height"] <= head.height, "APPLICATION_OUTSIDE_AUDIT")
+            parent = reader.block_hash(applied["height"] - 1)
+            require(all(reader.value("SubtensorModule", "LastUpdate", (NETUID,), at)[proposal.validator_uid]
+                        == claim["height"] for at in (parent, applied["block"])), "ANOTHER_WEIGHT_UPDATE_PRECEDED_APPLICATION")
+            events = reader.events(applied["block"])
+            result.update(status="FINALIZED_APPLICATION", application={"observation": observation, "events": [
+                asdict(events[applied[index]]) for index in ("weights_set_event", "confirmation_event")]})
+        return result
     finally:
         reader.close()
 
@@ -219,14 +231,15 @@ def main():
     parser.add_argument("--bundle", type=Path, default=Path("evidence/testnet-677-round.json"))
     parser.add_argument("--snapshot-height", type=int)
     parser.add_argument("--application-block")
-    parser.add_argument("--neuron-commit", type=Path, help="verify the SDK daemon's finalized commitment only")
+    parser.add_argument("--neuron-commit", type=Path, help="verify the SDK daemon's finalized commitment and optional application")
     args = parser.parse_args()
-    if args.neuron_commit and (args.snapshot_height is not None or args.application_block):
-        parser.error("--neuron-commit verifies commitment only")
+    if args.neuron_commit and args.snapshot_height is not None:
+        parser.error("--snapshot-height is not applicable to --neuron-commit")
     bundle = json.loads((args.neuron_commit or args.bundle).read_text())
     for delay in (2, 5, None):
         try:
-            receipt = audit_neuron_commit(bundle) if args.neuron_commit else audit(bundle, args.snapshot_height, args.application_block)
+            receipt = (audit_neuron_commit(bundle, args.application_block) if args.neuron_commit
+                       else audit(bundle, args.snapshot_height, args.application_block))
         except (ChainUnavailable, OSError, WebSocketException):
             if delay is None:
                 raise

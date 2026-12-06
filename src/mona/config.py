@@ -106,16 +106,19 @@ class Profile:
         finally:
             reader.close()
 
-    def operator(self) -> Operator:
+    def round_trust(self) -> PinnedRoundTrust:
         config = self.data["round"]
         require(set(config) == {"core", "roster", "candidate_embargoed"}, "INVALID_ROUND_PROFILE")
         core = decode_record(ReleaseCore, bounded_read(self.path(config["core"])))
         roster = decode_record(Roster, bounded_read(self.path(config["roster"])))
         keys = {issuer: public_key(raw) for issuer, raw in self.data["keys"].items()}
+        return PinnedRoundTrust(core, roster, keys, config["candidate_embargoed"])
+
+    def operator(self) -> Operator:
+        trust = self.round_trust()
         authority = self.authority
-        require(authority.issuer not in keys and authority.key.public_bytes_raw() not in
-                {key.public_bytes_raw() for key in keys.values()}, "SHARED_OPERATOR_SIGNER")
-        trust = PinnedRoundTrust(core, roster, keys, config["candidate_embargoed"])
+        require(authority.issuer not in trust.keys and authority.key.public_bytes_raw() not in
+                {key.public_bytes_raw() for key in trust.keys.values()}, "SHARED_OPERATOR_SIGNER")
         deployment = self.deployment
 
         def chain_binding(policy_id, now):
@@ -124,7 +127,7 @@ class Profile:
                     proof = decode_record(SignedOwnerPolicy, bounded_read(self.path(chain["statement"])))
                 except OSError as error:
                     raise ChainUnavailable("OWNER_POLICY_UNAVAILABLE") from error
-                return verify_binding(reader, proof, core.subnet, chain["owner"], policy_id, now, chain["max_age"])
+                return verify_binding(reader, proof, trust.core.subnet, chain["owner"], policy_id, now, chain["max_age"])
 
         def verify_registry(pin):
             try:

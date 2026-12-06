@@ -131,24 +131,19 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "weights":
             now = int(time.time())
             with profile.chain() as (reader, config):
+                trust = profile.round_trust()
+                intent, report = profile.document("intent"), profile.document("report")
+                settings = profile.data["weights"]
                 if args.action == "propose":
                     require(args.block is None, "BLOCK_FOR_OBSERVE_ONLY")
-                    operator = profile.operator()
-                    evidence = profile.evidence()
-                    require(evidence.report is not None, "REPORT_MISSING")
-                    settings = profile.data["weights"]
-                    proposal = propose_weights(reader, operator.gate.trust, evidence.intent, evidence.report,
+                    proposal = propose_weights(reader, trust, intent, report,
                                                settings["validator"], settings["seats"], now=now, max_age=config["max_age"])
                     sys.stdout.buffer.write(canonical(asdict(proposal)))
                 else:
                     require(args.proposal is not None, "WEIGHT_PROPOSAL_MISSING")
                     proposal = decode_record(WeightProposal, bounded_read(args.proposal))
-                    operator = profile.operator()
-                    evidence = profile.evidence()
-                    require(evidence.report is not None, "REPORT_MISSING")
-                    settings = profile.data["weights"]
                     _print(asdict(observe_report_weights(
-                        reader, proposal, operator.gate.trust, evidence.intent, evidence.report,
+                        reader, proposal, trust, intent, report,
                         settings["validator"], settings["seats"], now=now, max_age=config["max_age"], block=args.block,
                     )))
             return 0
