@@ -1,4 +1,4 @@
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 import json
 import os
@@ -12,6 +12,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import pytest
 
 from mona import operator as operator_module
+from mona import config
+from mona.cli import main
 from mona.deployment import Deployment, PM2Adapter, await_health, release_pointer
 from mona.gate import Authority, Evidence, Gate
 from mona.models import Artifact, InstallPlan, PublisherPolicy, ReleasePassport
@@ -23,7 +25,7 @@ from mona_subnet.journal import Channel
 from mona_subnet.protocol import WheelTarget
 from mona_subnet.scoring import score
 from mona_subnet.verdict import Outcome
-from mona_subnet.wire import ProtocolError, sign
+from mona_subnet.wire import ProtocolError, canonical, sign
 
 from conftest import Clock, hashed
 
@@ -257,6 +259,54 @@ def test_running_service_is_unchanged_when_replacement_evidence_is_unusable(owne
     assert release_pointer(root) == pointer and primary.adapter.process.pid == pid
     assert primary.adapter.restarts == 1 and primary.adapter.healthy(pointer)
     assert primary.state.entries("fleet", "validator-a") == history
+
+
+def test_cli_release_check_exits_fail_closed_without_writes(owned_services, tmp_path, monkeypatch, capsys):
+    setup, feed, sign_bundle = owned_services
+    operator, plan, incoming, evidence = setup("validator-a", "0.1.0", "release-check")
+    monkeypatch.setattr(config.time, "time", operator.clock)
+    trust = operator.gate.trust
+    authority = operator.gate.authority
+    profile = tmp_path / "ops.toml"
+    lock = tmp_path / "mona.lock.json"
+    lock.write_bytes(canonical(asdict(plan)))
+    for name, document in (("core", trust.core), ("roster", trust.roster)):
+        (tmp_path / f"{name}.json").write_bytes(canonical(asdict(document)))
+    documents = {name: getattr(evidence[0], name) for name in ("intent", "policy", "passport", "report")}
+    documents["revocations"] = feed[0]
+    for name, document in documents.items():
+        (tmp_path / f"{name}.json").write_bytes(document.to_bytes())
+    sections = {
+        "deployment": asdict(operator.deployment),
+        "authority": {"issuer": authority.issuer, "key": authority.key.public_bytes_raw().hex()},
+        "round": {"core": "core.json", "roster": "roster.json", "candidate_embargoed": True},
+        "keys": {name: key.public_bytes_raw().hex() for name, key in trust.keys.items()},
+        "documents": {name: f"{name}.json" for name in documents},
+    }
+    lines = [f'id = {json.dumps(operator.gate.profile)}', f'state = {json.dumps(str(operator.state.path))}',
+             f'wheelhouse = {json.dumps(str(incoming))}']
+    for section, values in sections.items():
+        lines.extend([f"[{section}]", *(f"{name} = {json.dumps(value)}" for name, value in values.items())])
+    profile.write_text("\n".join(lines), encoding="utf-8")
+
+    def check(command, *options):
+        code = main([command, "--profile", str(profile), "--lock", str(lock), *options])
+        return code, json.loads(capsys.readouterr().out)
+
+    code, allowed = check("check")
+    assert code == 0 and allowed["outcome"] == Outcome.ALLOW
+    assert check("upgrade", "--dry-run") == (0, allowed)
+    (tmp_path / "report.json").unlink()
+    code, unknown = check("check")
+    assert (code, unknown["outcome"], unknown["reason"]) == (11, Outcome.UNKNOWN, "REPORT_MISSING")
+    (tmp_path / "report.json").write_bytes(documents["report"].to_bytes())
+    revoked = Revocation("cli-recall", plan.app.sha256, "", "", "", "", "fixture-recall", hashed("cli evidence"))
+    (tmp_path / "revocations.json").write_bytes(sign_bundle(1, (revoked,)).to_bytes())
+    code, held = check("check")
+    assert (code, held["outcome"], held["reason"]) == (10, Outcome.HOLD, "ACTIVE_REVOCATION")
+    lock.write_bytes(b"not a lock")
+    assert check("check")[0] == 2
+    assert not Path(operator.deployment.root).exists() and not operator.state.path.exists()
 
 
 @pytest.mark.skipif(not os.getenv("MONA_TEST_PM2"), reason="requires an explicitly installed PM2 executable")

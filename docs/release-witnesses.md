@@ -2,7 +2,7 @@
 
 **Pitch:** Before a Bittensor operator promotes a supported Python release, Mona requires independent builders to reproduce the exact wheel from the authorized source. If the release does not match, Mona holds the candidate without restarting the validator. If an artifact is later revoked, install receipts tell the operator where it was observed and prevent redeployment.
 
-**Decision:** This supersedes public alert collection as Mona's subnet commodity. The commodity is an on-demand, verifiable *build result* ahead of deployment. Copying an advisory or repeating what one registry says does not qualify. Guard, Release Passports and Fleet Recall remain the operator product. No first-place claim, external witness independence, live Testnet network or paid deployment has been demonstrated.
+**Decision:** This supersedes public alert collection as Mona's subnet commodity. The commodity is an on-demand, verifiable *build result* ahead of deployment. Copying an advisory or repeating what one registry says does not qualify. Guard, Release Passports and Fleet Recall remain the operator product. See the [current deployment evidence](../README.md#public-testnet); deployment does not prove witness independence or a paid pilot.
 
 ## Scope and security claim
 

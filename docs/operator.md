@@ -63,6 +63,16 @@ To require native dependency provenance, install `mona-release-guard[registry]` 
 
 The launcher does not sandbox application code. Give the running service only the access it needs; the demo’s PM2 account and local stage are not a security boundary against a malicious process under that same UID. An automatic PM2 restart of an already-active pointer is not a new authorization and is outside Fleet Recall’s guarded install path.
 
+## CI Release Check
+
+On a trusted runner, install a pinned build of Mona and provide the operator-owned profile, lock, and signed documents. Run the same read-only check that the updater uses:
+
+```bash
+mona check --profile /trusted/ops.toml --lock /trusted/mona.lock.json
+```
+
+Make the corresponding check required in your repository ruleset. Only `ALLOW` exits `0`; do not ignore nonzero exits. Do not run the check using a candidate-controlled workflow, trust configuration, or Mona installation. Give the checker read-only access to the staged wheelhouse; it does not need a deployment wallet or PM2 access. Run `upgrade --promote` separately so evidence is verified again against the exact staged bytes and current revocations.
+
 ## Fleet Recall
 
 Export only for explicitly enrolled aliases. The node signing key is 32 bytes in lowercase hex, in an owner-only regular file. Keep it outside the repository. Deliver signed snapshots under `ALIAS.json` on the aggregator. `recall` uses the last accepted revocation journal; run `revocations import` to refresh it. JSON includes feed freshness; `--csv` exports observations. `--notify` prints a human-readable alert to stderr at most once per revocation and receipt in that journal. Unknown aliases, stale evidence, or unavailable current observations cannot prove a negative.
@@ -76,3 +86,7 @@ MONA_TEST_PM2=/absolute/path/to/pm2 .venv/bin/python -m pytest -q tests/test_ope
 ```
 
 The test creates a temporary PM2 home and owned process, checks the actual PID and release on loopback, and stops the temporary daemon. It does not touch your existing PM2 instance.
+
+## Acceptance Walkthrough
+
+Run `python -m pytest -v tests/test_operator.py` in the [locked test environment](../README.md#install-and-test). Add `MONA_TEST_PM2` as above to exercise PM2 itself. The run shows the signed `mona check` exit codes, exact matching-wheel promotion, a same-version mismatch held without restarting its peer, and signed recall of a formerly allowed release. Test identities are owned fixtures, not an independent pilot. For public chain evidence and its scope, see [Public Testnet](../README.md#public-testnet).

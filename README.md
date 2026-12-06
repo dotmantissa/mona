@@ -36,7 +36,7 @@ mona inventory --profile ops.toml export --key receipt-key > inventory/validator
 mona recall --profile ops.toml --inventory inventory --csv
 ```
 
-`check` and `upgrade` return `0` on `ALLOW`, `10` on `HOLD`, `11` on `UNKNOWN`, and `2` on invalid input or a local error. See the [operator runbook](docs/operator.md) for profile fields, signed inputs, PM2 setup, and recovery.
+`check` and `upgrade` return `0` on `ALLOW`, `10` on `HOLD`, `11` on `UNKNOWN`, and `2` on invalid input or a local error. See the [operator runbook](docs/operator.md) for profile fields, signed inputs, [CI integration](docs/operator.md#ci-release-check), and a [reproducible walkthrough](docs/operator.md#acceptance-walkthrough).
 
 ## Trust and Validation
 

@@ -7,6 +7,7 @@ permissions:
 
 jobs:
   python:
+    name: Mona release acceptance
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -19,7 +20,7 @@ jobs:
       - name: Install hash-locked wheels
         run: >-
           python -m pip --isolated install --only-binary=:all: --require-hashes -r requirements-dev.txt
-      - name: Verify protocol, staging, activation, and recall
+      - name: Verify signed CLI decisions, protocol, staging, activation, and recall
         run: python -m pytest -q
       - name: Verify package builds
         run: python -m pip --isolated wheel --no-build-isolation --no-deps --wheel-dir dist .
