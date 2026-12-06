@@ -3,8 +3,8 @@ from dataclasses import asdict, replace
 import pytest
 
 from mona_subnet.chain import (
-    ChainUnavailable, OwnerPolicy, RuntimeEvent, SignedOwnerPolicy, finalized_subnet, observe_weights, propose_weights,
-    verify_binding,
+    ChainUnavailable, OwnerPolicy, RuntimeEvent, SignedOwnerPolicy, finalized_subnet, observe_report_weights,
+    observe_weights, propose_weights, verify_binding,
 )
 from mona_subnet.experiment import Case, Design, Study, Trial, compare
 from mona_subnet.protocol import WitnessCommit, WitnessReveal
@@ -22,6 +22,7 @@ class Reader:
     height = 90
 
     def __init__(self):
+        self.history = {}
         self.cells = {("Timestamp", "Now", ()): 300_000}
         self.block_events = ()
         for name, key, value in (
@@ -36,6 +37,13 @@ class Reader:
     def set(self, item, value, *keys):
         self.cells["SubtensorModule", item, (1, *keys)] = value
 
+    def advance(self, millis=312_000):
+        self.history[self.block] = (self.height, self.cells.copy(), self.block_events)
+        self.height += 1
+        self.block = hashed(f"finalized head {self.height}")
+        self.cells["Timestamp", "Now", ()] = millis
+        self.block_events = ()
+
     def genesis(self):
         return self.genesis_hash
 
@@ -43,20 +51,19 @@ class Reader:
         return self.block
 
     def block_number(self, block):
-        assert block == self.block
-        return self.height
+        return self.height if block == self.block else self.history[block][0]
 
     def block_hash(self, height):
-        assert height == self.height
-        return self.block
+        return self.block if height == self.height else next(
+            block for block, previous in self.history.items() if previous[0] == height
+        )
 
     def events(self, block):
-        assert block == self.block
-        return self.block_events
+        return self.block_events if block == self.block else self.history[block][2]
 
     def value(self, pallet, item, keys, block):
-        assert block == self.block
-        return self.cells.get((pallet, item, keys))
+        cells = self.cells if block == self.block else self.history[block][1]
+        return cells.get((pallet, item, keys))
 
     def verify_owner(self, account, payload, signature):
         return account == "owner" and b"mona/subnet-owner-policy" in payload and signature == "00" * 64
@@ -91,48 +98,126 @@ def test_chain_binding_requires_present_fresh_storage_owner_and_exact_statement(
         finalized_subnet(reader, subnet, 301, 15)
 
 
-def test_equal_credit_weights_are_bound_to_roster_and_finalized_state(actors):
+@pytest.fixture
+def weight_round(actors):
     reader = Reader()
     core = replace(actors.trust.core, subnet=instance(reader, actors.trust.core.subnet))
     actors.trust = replace(actors.trust, core=core)
     intent, journal = complete(actors, ALTERNATE)
-    report = actors.sign(score(actors.trust, intent, close(actors, journal)), "validator")
+    report = score(actors.trust, intent, close(actors, journal))
+    return reader, actors, intent, report, {"alpha": "witness-1", "bravo": "witness-2"}
+
+
+def test_equal_credit_weights_are_bound_to_roster_and_finalized_state(weight_round):
+    reader, actors, intent, report, seats = weight_round
 
     def proposal():
-        return propose_weights(reader, actors.trust, intent, report, "validator-hotkey", {"alpha": "witness-1", "bravo": "witness-2"},
-                               now=300, max_age=15)
+        return propose_weights(reader, actors.trust, intent, actors.sign(report, "validator"),
+                               "validator-hotkey", seats, now=300, max_age=15)
 
     prepared = proposal()
     assert decode_record(type(prepared), canonical(asdict(prepared))) == prepared
-    assert (prepared.uids, prepared.weights, prepared.commit_reveal, prepared.report_id) == ((1, 2), (65535, 65535), True, report.id)
+    assert (prepared.uids, prepared.weights, prepared.commit_reveal, prepared.report_id) == (
+        (1, 2), (65535, 65535), True, actors.sign(report, "validator").id,
+    )
     reader.set("MinAllowedWeights", 3)
     with pytest.raises(ProtocolError, match="CHAIN_WEIGHT_LIMITS_NOT_MET"):
         proposal()
     reader.set("ValidatorPermit", [False])
     with pytest.raises(ProtocolError, match="VALIDATOR_NOT_PERMITTED"):
         proposal()
-    reader.height += 1
-    reader.block = hashed("next head")
+    reader.set("MinAllowedWeights", 2)
+    reader.set("ValidatorPermit", [True])
+    reader.advance()
     reader.set("Weights", [(1, 65535), (2, 65535)], 0)
     reader.set("LastUpdate", [reader.height, 0, 0])
     commit = RuntimeEvent("SubtensorModule", "TimelockedWeightsCommitted", ("validator-hotkey", 1), 5)
     applied = RuntimeEvent("SubtensorModule", "WeightsSet", (1, 0), None)
     revealed = RuntimeEvent("SubtensorModule", "TimelockedWeightsRevealed", (1, "validator-hotkey"), None)
-    for events in ((commit,), (applied, commit), (applied, replace(revealed, attributes=(1, "other-hotkey")))):
+    for events in ((commit,), (applied, commit), (applied, replace(revealed, attributes=(1, "other-hotkey"))),
+                   (revealed, applied), (applied, commit, revealed), (applied, revealed, applied)):
         reader.block_events = events
         with pytest.raises(ProtocolError, match="WEIGHTS_APPLICATION_UNCONFIRMED"):
-            observe_weights(reader, prepared, now=305, max_age=15)
+            observe_weights(reader, prepared, now=313, max_age=15)
     reader.block_events = (commit, applied, revealed)
-    observed = observe_weights(reader, prepared, now=305, max_age=15, block=f"0x{reader.block}")
-    assert observed.weights == ((1, 65535), (2, 65535)) and observed.report_id == report.id
+    observed = observe_weights(reader, prepared, now=313, max_age=15, block=f"0x{reader.block}")
+    assert observed.weights == ((1, 65535), (2, 65535)) and observed.report_id == prepared.report_id
     assert (observed.weights_set_event, observed.confirmation_event) == (1, 2)
-    reader.block_events = (replace(applied, extrinsic=4), RuntimeEvent("System", "ExtrinsicSuccess", (), 4))
-    direct = observe_weights(reader, replace(prepared, commit_reveal=False), now=305, max_age=15)
+    extrinsic = replace(applied, extrinsic=4)
+    success = RuntimeEvent("System", "ExtrinsicSuccess", (), 4)
+    direct_proposal = replace(prepared, commit_reveal=False)
+    for events in ((extrinsic, replace(success, extrinsic=5)), (success, extrinsic)):
+        reader.block_events = events
+        with pytest.raises(ProtocolError, match="WEIGHTS_APPLICATION_UNCONFIRMED"):
+            observe_weights(reader, direct_proposal, now=313, max_age=15)
+    reader.block_events = (extrinsic, success)
+    direct = observe_weights(reader, direct_proposal, now=313, max_age=15)
     assert (direct.weights_set_event, direct.confirmation_event) == (0, 1)
     reader.block_events = (applied, revealed)
     reader.set("Keys", "replacement", 2)
     with pytest.raises(ProtocolError, match="UID_MAPPING_CHANGED"):
-        observe_weights(reader, prepared, now=305, max_age=15)
+        observe_weights(reader, prepared, now=313, max_age=15)
+
+
+@pytest.mark.parametrize("weights,reason", [
+    ([(1, 1000), (2, 1000)], "FINALIZED_WEIGHTS_MISMATCH"),
+    ([(1, 65535), (2, 65535), (3, 0)], "FINALIZED_WEIGHTS_MISMATCH"),
+    ([(1, 65535), (2, 65535), (2, 65535)], "FINALIZED_WEIGHTS_MISMATCH"),
+    ([(1, 65535), (2,)], "INVALID_FINALIZED_WEIGHTS"),
+])
+def test_observer_rejects_nonmatching_finalized_rows(weight_round, weights, reason):
+    reader, actors, intent, report, seats = weight_round
+    proposal = propose_weights(reader, actors.trust, intent, actors.sign(report, "validator"),
+                               "validator-hotkey", seats, now=300, max_age=15)
+    reader.advance()
+    reader.set("Weights", weights, 0)
+    reader.block_events = (RuntimeEvent("SubtensorModule", "WeightsSet", (1, 0), None),
+                           RuntimeEvent("SubtensorModule", "TimelockedWeightsRevealed", (1, "validator-hotkey"), None))
+    with pytest.raises(ProtocolError, match=reason):
+        observe_weights(reader, proposal, now=313, max_age=15)
+
+
+def test_observer_reconstructs_report_proposal_from_historical_state(weight_round):
+    reader, actors, intent, report, seats = weight_round
+    signed = actors.sign(report, "validator")
+    proposal = propose_weights(reader, actors.trust, intent, signed, "validator-hotkey", seats, now=300, max_age=15)
+    reader.advance(330_000)
+    reader.set("Weights", [(2, 65535), (1, 65535)], 0)
+    reader.set("WeightsVersionKey", 34)
+    reader.block_events = (RuntimeEvent("SubtensorModule", "WeightsSet", (1, 0), None),
+                           RuntimeEvent("SubtensorModule", "TimelockedWeightsRevealed", (1, "validator-hotkey"), None))
+    application = reader.block
+    reader.advance(342_000)
+
+    def observe(prepared, envelope=signed):
+        return observe_report_weights(reader, prepared, actors.trust, intent, envelope, "validator-hotkey", seats,
+                                      now=344, max_age=15, block=application)
+
+    assert observe(proposal).report_id == signed.id
+    for alteration in (
+        {"version_key": 34}, {"expires_at": 500}, {"commit_reveal": False},
+        {"uids": (1,), "weights": (65535,), "hotkeys": ("witness-1",)},
+    ):
+        with pytest.raises(ProtocolError, match="FOREIGN_WEIGHT_PROPOSAL"):
+            observe(replace(proposal, **alteration))
+    with pytest.raises(ProtocolError, match="WEIGHT_PROPOSAL_BLOCK_MISMATCH"):
+        observe(replace(proposal, observed_block=hashed("fork")))
+    late = actors.sign(replace(report, evaluated_at=331), "validator")
+    with pytest.raises(ProtocolError, match="REPORT_NOT_FRESH"):
+        observe(replace(proposal, report_id=late.id), late)
+
+
+def test_report_observer_rejects_application_that_predates_signed_report(weight_round):
+    reader, actors, intent, report, seats = weight_round
+    signed = actors.sign(replace(report, evaluated_at=310), "validator")
+    proposal = propose_weights(reader, actors.trust, intent, signed, "validator-hotkey", seats, now=310, max_age=15)
+    reader.advance(308_000)
+    reader.set("Weights", [(1, 65535), (2, 65535)], 0)
+    reader.block_events = (RuntimeEvent("SubtensorModule", "WeightsSet", (1, 0), None),
+                           RuntimeEvent("SubtensorModule", "TimelockedWeightsRevealed", (1, "validator-hotkey"), None))
+    with pytest.raises(ProtocolError, match="WEIGHTS_APPLIED_BEFORE_REPORT"):
+        observe_report_weights(reader, proposal, actors.trust, intent, signed, "validator-hotkey", seats,
+                               now=311, max_age=15)
 
 
 def test_worker_spools_secret_opening_before_commit_and_waits_for_cutoff(actors, tmp_path):

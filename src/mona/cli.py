@@ -14,9 +14,8 @@ import time
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from mona_subnet.verdict import Outcome
-from mona_subnet.chain import WeightProposal, observe_weights, propose_weights
+from mona_subnet.chain import WeightProposal, observe_report_weights, propose_weights
 from mona_subnet.experiment import Study, compare
-from mona_subnet.scoring import QuorumReport
 from mona_subnet.wire import Envelope, ProtocolError, canonical, decode_record, hex_bytes, require, sign
 
 from .config import Profile, bounded_read
@@ -146,16 +145,12 @@ def main(argv: list[str] | None = None) -> int:
                     proposal = decode_record(WeightProposal, bounded_read(args.proposal))
                     operator = profile.operator()
                     evidence = profile.evidence()
-                    trust = operator.gate.trust
-                    trust.intent(evidence.intent)
-                    require(evidence.report is not None and (proposal.subnet, proposal.intent_id, proposal.report_id)
-                            == (trust.core.subnet, evidence.intent.id, evidence.report.id), "FOREIGN_WEIGHT_PROPOSAL")
-                    report = trust.verify(evidence.report, QuorumReport, issuer=trust.roster.validator)
+                    require(evidence.report is not None, "REPORT_MISSING")
                     settings = profile.data["weights"]
-                    require(report.intent_id == proposal.intent_id and proposal.validator_hotkey == settings["validator"]
-                            and set(proposal.hotkeys) == {settings["seats"][credit.seat_id] for credit in report.credits},
-                            "FOREIGN_WEIGHT_PROPOSAL")
-                    _print(asdict(observe_weights(reader, proposal, now=now, max_age=config["max_age"], block=args.block)))
+                    _print(asdict(observe_report_weights(
+                        reader, proposal, operator.gate.trust, evidence.intent, evidence.report,
+                        settings["validator"], settings["seats"], now=now, max_age=config["max_age"], block=args.block,
+                    )))
             return 0
         if args.command == "revocations":
             _ingest(profile, args.feed)

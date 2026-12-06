@@ -226,12 +226,21 @@ def _number(value: object, maximum: int = 65_535) -> int:
 
 def propose_weights(reader: FinalizedReader, trust: PinnedRoundTrust, intent: Envelope, report: Envelope,
                     validator: str, seat_hotkeys: dict[str, str], *, now: int, max_age: int) -> WeightProposal:
+    head = finalized_subnet(reader, trust.core.subnet, now, max_age)
+    return _weight_proposal(reader, head, trust, intent, report, validator, seat_hotkeys, max_age, now)
+
+
+def _weight_proposal(reader: FinalizedReader, head: SubnetHead, trust: PinnedRoundTrust, intent: Envelope,
+                     report: Envelope, validator: str, seat_hotkeys: dict[str, str], max_age: int,
+                     now: int | None = None) -> WeightProposal:
     core = trust.intent(intent).core
     verified = trust.verify(report, QuorumReport, issuer=trust.roster.validator)
+    checked_at = max(head.observed_at, verified.evaluated_at) if now is None else now
+    expiry = min(verified.expires_at, head.observed_at + max_age)
     require(trust.candidate_embargoed and verified.intent_id == intent.id
-            and core.reveal_close <= verified.evaluated_at <= now < verified.expires_at <= core.expires_at,
+            and core.reveal_close <= verified.evaluated_at <= checked_at < expiry
+            and verified.expires_at <= core.expires_at,
             "REPORT_NOT_FRESH")
-    head = finalized_subnet(reader, core.subnet, now, max_age)
 
     def read(item: str, *keys) -> object:
         return reader.value("SubtensorModule", item, (core.subnet.netuid, *keys), head.block)
@@ -263,8 +272,7 @@ def propose_weights(reader: FinalizedReader, trust: PinnedRoundTrust, intent: En
     require(type(mode) is bool, "CHAIN_WEIGHT_MODE_UNKNOWN")
     return WeightProposal(core.subnet, head.block, head.height, validator, validator_uid, uids,
                           tuple(hotkey for _, hotkey in targets),
-                          (65_535,) * len(uids), version, mode, intent.id, report.id,
-                          min(verified.expires_at, head.observed_at + max_age))
+                          (65_535,) * len(uids), version, mode, intent.id, report.id, expiry)
 
 
 @dataclass(frozen=True, slots=True)
@@ -281,7 +289,19 @@ class WeightObservation:
 
 def observe_weights(reader: FinalizedReader, proposal: WeightProposal, *, now: int, max_age: int,
                     block: str | None = None) -> WeightObservation:
+    head = _observation_head(reader, proposal, now, max_age)
+    return _observe_weights(reader, proposal, head, block)
+
+
+def _observation_head(reader: FinalizedReader, proposal: WeightProposal, now: int, max_age: int) -> SubnetHead:
     head = finalized_subnet(reader, proposal.subnet, now, max_age)
+    require(proposal.observed_height < head.height, "WEIGHT_OBSERVATION_NOT_LATER")
+    require(reader.block_hash(proposal.observed_height) == proposal.observed_block, "WEIGHT_PROPOSAL_BLOCK_MISMATCH")
+    return head
+
+
+def _observe_weights(reader: FinalizedReader, proposal: WeightProposal, head: SubnetHead, block: str | None,
+                     report_evaluated_at: int | None = None) -> WeightObservation:
     if block is not None:
         block = block.removeprefix("0x")
         digest(block)
@@ -289,6 +309,8 @@ def observe_weights(reader: FinalizedReader, proposal: WeightProposal, *, now: i
         require(height <= head.height and reader.block_hash(height) == block, "WEIGHT_BLOCK_NOT_FINALIZED")
         head = _subnet_at(reader, proposal.subnet, block)
     require(head.height > proposal.observed_height, "WEIGHT_OBSERVATION_NOT_LATER")
+    if report_evaluated_at is not None:
+        require(report_evaluated_at <= head.observed_at, "WEIGHTS_APPLIED_BEFORE_REPORT")
 
     def read(item: str, *keys) -> object:
         return reader.value("SubtensorModule", item, (proposal.subnet.netuid, *keys), head.block)
@@ -305,16 +327,29 @@ def observe_weights(reader: FinalizedReader, proposal: WeightProposal, *, now: i
         confirmations = [index for index, event in events if event.pallet == "SubtensorModule"
                          and event.name == "TimelockedWeightsRevealed"
                          and event.attributes == (proposal.subnet.netuid, proposal.validator_hotkey)
-                         and application.extrinsic is None and event.extrinsic is None]
+                         and index == weights_set_index + 1 and application.extrinsic is None and event.extrinsic is None]
     else:
         confirmations = [index for index, event in events if event.pallet == "System"
                          and event.name == "ExtrinsicSuccess" and application.extrinsic is not None
-                         and event.extrinsic == application.extrinsic]
+                         and event.extrinsic == application.extrinsic and index > weights_set_index]
     require(len(confirmations) == 1, "WEIGHTS_APPLICATION_UNCONFIRMED")
     weights = read("Weights", proposal.validator_uid)
     require(isinstance(weights, (list, tuple)), "FINALIZED_WEIGHTS_MISSING")
-    values = tuple(sorted((_number(uid), _number(weight)) for uid, weight in weights if weight > 0))
-    require(tuple(uid for uid, _ in values) == proposal.uids
-            and len({weight for _, weight in values}) == 1, "FINALIZED_WEIGHTS_MISMATCH")
+    require(all(isinstance(pair, (list, tuple)) and len(pair) == 2 for pair in weights), "INVALID_FINALIZED_WEIGHTS")
+    values = tuple(sorted((_number(uid), _number(weight)) for uid, weight in weights))
+    require(values == tuple(zip(proposal.uids, proposal.weights, strict=True)), "FINALIZED_WEIGHTS_MISMATCH")
     return WeightObservation(framed_hash("weight-proposal", asdict(proposal)), proposal.intent_id, proposal.report_id,
                              head.block, head.height, values, weights_set_index, confirmations[0])
+
+
+def observe_report_weights(reader: FinalizedReader, proposal: WeightProposal, trust: PinnedRoundTrust,
+                           intent: Envelope, report: Envelope, validator: str, seat_hotkeys: dict[str, str],
+                           *, now: int, max_age: int, block: str | None = None) -> WeightObservation:
+    require((proposal.subnet, proposal.intent_id, proposal.report_id) == (trust.core.subnet, intent.id, report.id),
+            "FOREIGN_WEIGHT_PROPOSAL")
+    head = _observation_head(reader, proposal, now, max_age)
+    origin = _subnet_at(reader, proposal.subnet, proposal.observed_block)
+    expected = _weight_proposal(reader, origin, trust, intent, report, validator, seat_hotkeys, max_age)
+    require(expected == proposal, "FOREIGN_WEIGHT_PROPOSAL")
+    evaluated = trust.verify(report, QuorumReport, issuer=trust.roster.validator).evaluated_at
+    return _observe_weights(reader, proposal, head, block, evaluated)
