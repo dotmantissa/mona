@@ -11,6 +11,7 @@ Mona is a release gate for Python services, designed for Bittensor validator ope
 | Twenty same-host daemon rounds and four `SIGKILL` recoveries matched expected results | [Round captures](evidence/neuron-local.jsonl) | `PYTHONPATH=src python scripts/accept_neurons.py --out /tmp/mona-neurons` | VERIFIED |
 | Strict endorsement and applied-row gates reject missing or mismatched approvals | [Operator runbook](docs/operator.md#report-authorization) | `pytest -q tests/test_authorization.py tests/test_operator.py` | VERIFIED (local) |
 | PM2 activation, safe refusals, revocation and three-way recall match the demo's assertions | [Demo manifest](demo/evidence/manifest.json) | `make demo` | VERIFIED (local) |
+| One portable release receipt authorizes two PM2 promotions; a signed status update flags both for recall and a stale checkpoint cannot restore approval | [Shared demo manifest](demo/shared-evidence/manifest.json) | `make demo-shared` | VERIFIED (same host) |
 | Byte-identical same-host rebuild and explicit toolchain mismatch refusal | [ZIP comparison](evidence/rebuild-toolchain.md) | `python examples/rebuild-proof/prove.py --zip-fingerprint` and `pytest -q tests/test_doctor.py` | VERIFIED (local) |
 | Both arms achieved 35/40 timely valid quorums, zero false approvals, and tied every matched fault case | [Results](docs/results.md) | `mona compare --study evidence/fault-study/study.json` | VERIFIED (local) |
 | Honest is the best tested unilateral response at baseline; modeled collusion can be profitable in the stress case | [Incentive model](docs/incentive-mechanism.md) | `mona simulate --seed 677 --rounds 500` and `mona simulate --seed 64 --rounds 100 --false-allow-bonus 1000000` | VERIFIED (simulation) |
@@ -54,6 +55,8 @@ make demo
 ```
 
 `make demo` builds owned fixtures in Bubblewrap, promotes two through real PM2 processes on loopback, then exercises tamper, missing witness, cloned group, revocation and fleet recall cases. It writes the actual CLI outputs and a command/hash manifest to `demo/evidence/`. It needs no wallet, does not broadcast, and stops only its own temporary PM2 daemon. Outcomes are deterministic; timestamps, receipt IDs, process IDs, and timings change on fresh runs.
+
+`make demo-shared` runs the opt-in shared gate on two locally configured PM2 services and writes replay evidence to `demo/shared-evidence/`. The [shared release runbook](docs/revamp.md#shared-status-and-promotion) covers receipt and status trust, and the [three-arm study design](docs/shared-study.md) defines how to test the network advantage. Same-host processes and distinct development keys do not establish independent operators, live rewards, or paid adoption.
 
 ## Operator Commands
 

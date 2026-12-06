@@ -1,0 +1,102 @@
+{
+  "artifacts": {
+    "east-active.json": {
+      "argv": [
+        "$REPO/.mona-research/phase1-ci-env/bin/python",
+        "-m",
+        "mona.cli",
+        "upgrade",
+        "--profile",
+        "$DEMO_STATE/left/ops.toml",
+        "--lock",
+        "$DEMO_STATE/left/lock.json",
+        "--promote"
+      ],
+      "exit_code": 0,
+      "sha256": "ad0bc9058b375b87f858105db322fe5e153519e4293cc1852d6a89be598ce9a0"
+    },
+    "portable-receipt.json": {
+      "argv": [
+        "$REPO/.mona-research/phase1-ci-env/bin/python",
+        "-m",
+        "mona.cli",
+        "receipt",
+        "--policy",
+        "$DEMO_STATE/shared-policy.json",
+        "assemble",
+        "--transcript",
+        "$DEMO_STATE/shared-transcript.json",
+        "--build-key",
+        "bf1bb83a0315606e0fe547e015b66dadfd07d5c006d38d83c0c68183fe327fe6",
+        "--attestation",
+        "$DEMO_STATE/notary-alpha.json",
+        "--attestation",
+        "$DEMO_STATE/notary-bravo.json",
+        "--attestation",
+        "$DEMO_STATE/notary-charlie.json"
+      ],
+      "exit_code": 0,
+      "sha256": "08610bfc0b4c567a7a7dfc4806b8f02c410de18eb610a81d3c635d7ba4083077"
+    },
+    "shared-recall.json": {
+      "argv": [
+        "$REPO/.mona-research/phase1-ci-env/bin/python",
+        "-m",
+        "mona.cli",
+        "recall",
+        "--profile",
+        "$DEMO_STATE/left/ops.toml",
+        "--inventory",
+        "$DEMO_STATE/inventory"
+      ],
+      "exit_code": 0,
+      "sha256": "8d17452fda9b0d62625759eb984f2572e4d9c037e2cd16fc0f9c555722f36134"
+    },
+    "shared-revoked.json": {
+      "argv": [
+        "$REPO/.mona-research/phase1-ci-env/bin/python",
+        "-m",
+        "mona.cli",
+        "upgrade",
+        "--profile",
+        "$DEMO_STATE/left/ops.toml",
+        "--lock",
+        "$DEMO_STATE/left/lock.json",
+        "--promote"
+      ],
+      "exit_code": 10,
+      "sha256": "108eb0353d6bddb80c218762a915f86767eb06cec05236ddbf8767a5ec8ce69b"
+    },
+    "shared-rollback-refused.json": {
+      "argv": [
+        "$REPO/.mona-research/phase1-ci-env/bin/python",
+        "-m",
+        "mona.cli",
+        "upgrade",
+        "--profile",
+        "$DEMO_STATE/left/ops.toml",
+        "--lock",
+        "$DEMO_STATE/left/lock.json",
+        "--promote"
+      ],
+      "exit_code": 11,
+      "sha256": "9ee0bbf7e9b6dacf569cc455b80fa790b75284b4121b8ed714ae827688e2ebd8"
+    },
+    "west-active.json": {
+      "argv": [
+        "$REPO/.mona-research/phase1-ci-env/bin/python",
+        "-m",
+        "mona.cli",
+        "upgrade",
+        "--profile",
+        "$DEMO_STATE/right/ops.toml",
+        "--lock",
+        "$DEMO_STATE/right/lock.json",
+        "--promote"
+      ],
+      "exit_code": 0,
+      "sha256": "9125a67e4b9b9613e2e708428ce734221897f3821c6dbf974a40835ba188fbdc"
+    }
+  },
+  "reproduce": "make demo-shared"
+}

@@ -30,6 +30,9 @@ from mona_subnet.protocol import (BuildEvidence, CandidateOpening, IncentiveInte
                                   SubnetInstance, WheelTarget, WitnessSeat, candidate_commitment)
 from mona_subnet.round_runtime import RoundVerifier, WitnessRound
 from mona_subnet.scoring import verify_report
+from mona_subnet.shared_receipts import (KeyPin, SharedIntent, SharedPolicy, SharedRoundTrust, attest_transcript,
+                                        build_key, canonical_transcript)
+from mona_subnet.shared_status import CertifiedStatus, StatusCheckpoint
 from mona_subnet.trust import AdjudicatedRoster, PinnedRoundTrust
 from mona_subnet.wire import canonical, framed_hash, require, sign
 
@@ -205,6 +208,106 @@ class Demo:
     def key(self, issuer):
         return self.public[issuer].public_bytes_raw().hex()
 
+    def shared(self):
+        first, second = self.service("validator-a"), self.service("validator-b")
+        profile, lock, candidate, legacy, *_ = self.release("left", first, "0.1.0", ("alpha", "bravo"))
+        peer, peer_lock, peer_candidate, *_ = self.release("right", second, "0.1.0", ("alpha", "bravo"))
+        require(candidate == peer_candidate, "DEMO_SHARED_ARTIFACTS_DIFFER")
+        notaries = tuple(f"notary-{role}" for role in ("alpha", "bravo", "charlie", "delta"))
+        seats = tuple(WitnessSeat(f"seat-{role}", f"group-{role}", f"builder-{role}", f"workflow-{role}")
+                      for role in ("alpha", "bravo", "charlie", "delta", "echo"))
+        roles = (*notaries, *(seat.participant for seat in seats), *(seat.workflow for seat in seats))
+        self.keys.update({role: Ed25519PrivateKey.generate() for role in roles})
+        self.public.update({role: self.keys[role].public_key() for role in roles})
+        pins = tuple(KeyPin(issuer, self.key(issuer)) for issuer in sorted((*roles, "publisher")))
+        policy = SharedPolicy(legacy.core.subnet, 1, "publisher", seats, notaries, pins, 600)
+        core = replace(legacy.core, round_id="shared-demo", roster_id=policy.roster_id, policy_digest=policy.id)
+        trust = SharedRoundTrust(core, policy)
+        nonce = token_hex(32)
+        intent = SharedIntent(core, candidate_commitment(core, candidate, nonce))
+        signed = self.issue(intent, "publisher")
+        opening = self.issue(CandidateOpening(signed.id, candidate, nonce), "publisher")
+        current = core.frozen_at
+
+        def clock():
+            return current
+
+        verifiers = tuple(RoundVerifier(trust, signed, RoundJournal(self.root / f"{notary}.sqlite3", signed, trust, clock), clock)
+                          for notary in notaries[:3])
+        source = self.root / "left" / "source"
+        manifest = tuple(SourceFile(path.relative_to(source).as_posix(), sha256(path.read_bytes()).hexdigest())
+                         for path in sorted(source.rglob("*")) if path.is_file())
+        spec = BuildSpec(manifest, FIXTURE_SOURCE_EPOCH)
+        witnesses = []
+        for seat in seats[:3]:
+            work = self.root / seat.seat_id
+            work.mkdir()
+            artifact = isolated_build(spec, core, source, work, timeout=10)
+            rebuilt = sha256(artifact.read_bytes()).hexdigest()
+            require(rebuilt == candidate, "DEMO_SHARED_BUILD_MISMATCH")
+            evidence = self.issue(BuildEvidence(signed.id, seat.seat_id, core.source_bundle, core.recipe,
+                                               core.build_inputs, core.toolchain, core.target, rebuilt, core.expires_at),
+                                  seat.workflow)
+            witness = WitnessRound(trust, signed, seat.seat_id, work / "opening", clock)
+            commit = witness.commit(lambda: (artifact, evidence), self.keys[seat.participant].sign)
+            for verifier in verifiers:
+                verifier.receive(Channel.COMMIT, commit)
+            witnesses.append(witness)
+            current += 1
+        current = core.commit_close
+        for verifier in verifiers:
+            verifier.advance()
+            verifier.receive(Channel.CANDIDATE, opening)
+        for witness in witnesses:
+            reveal, evidence = witness.reveal()
+            for verifier in verifiers:
+                verifier.receive(Channel.REVEAL, reveal, evidence)
+        current = core.reveal_close
+        snapshots = tuple(verifier.journal.snapshot() for verifier in verifiers)
+        transcript = canonical_transcript(policy, signed, snapshots[0])
+        policy_file, transcript_file = self.root / "shared-policy.json", self.root / "shared-transcript.json"
+        for path, value in ((policy_file, policy), (transcript_file, transcript)):
+            self.document(path, canonical(asdict(value)))
+        key = build_key(policy, intent)
+        assembly = [*CLI, "receipt", "--policy", str(policy_file), "assemble", "--transcript", str(transcript_file), "--build-key", key]
+        for notary, snapshot_data in zip(notaries, snapshots):
+            token = attest_transcript(policy, transcript, snapshot_data, notary, self.keys[notary].sign, now=current)
+            path = self.root / f"{notary}.json"
+            self.document(path, token.to_bytes())
+            assembly.extend(("--attestation", str(path)))
+        self.capture("portable-receipt.json", assembly)
+        receipt_file = self.output / "portable-receipt.json"
+        first_status = StatusCheckpoint(policy.id, 1, "", self.now, core.expires_at, ())
+        revoked = StatusCheckpoint(policy.id, 2, first_status.id, self.now, core.expires_at, (candidate,))
+
+        def certified(*checkpoints):
+            return canonical(tuple(asdict(CertifiedStatus(tuple(self.issue(item, role) for role in notaries[:3])))
+                                   for item in checkpoints))
+
+        status_file = self.root / "shared-status.json"
+        self.document(status_file, certified(first_status))
+        inventories = self.root / "inventory"
+        inventories.mkdir()
+        for fleet, deploy, lock_path in (("east", profile, lock), ("west", peer, peer_lock)):
+            config = {"policy": policy_file, "receipt": receipt_file, "status": status_file, "build_key": key}
+            with deploy.open("a", encoding="utf-8") as handle:
+                handle.write("\n[shared_release]\n" + "".join(f"{name} = {json.dumps(str(value))}\n" for name, value in config.items()))
+            result = self.capture(f"{fleet}-active.json", (*CLI, "upgrade", "--profile", str(deploy), "--lock", str(lock_path), "--promote"))
+            require(result["observation"]["status"] == Status.ACTIVE, "SHARED_DEMO_NOT_ACTIVE")
+            operator = Profile.read(deploy).operator()
+            alias = operator.deployment.alias
+            self.document(inventories / f"{alias}.json", self.issue(snapshot(operator), alias).to_bytes())
+        self.document(status_file, certified(first_status, revoked))
+        check = (*CLI, "upgrade", "--profile", str(profile), "--lock", str(lock), "--promote")
+        blocked = self.capture("shared-revoked.json", check, 10)
+        require(blocked["decision"]["reason"] == "SHARED_ARTIFACT_REVOKED", "SHARED_DEMO_REVOCATION_NOT_ENFORCED")
+        findings = self.capture("shared-recall.json", (*CLI, "recall", "--profile", str(profile), "--inventory", str(inventories)))
+        require([(item["status"], item["position"]) for item in findings["findings"]] ==
+                [("OBSERVED_AFFECTED", "CURRENT"), ("OBSERVED_AFFECTED", "CURRENT"), ("UNKNOWN", "")], "SHARED_DEMO_RECALL_FAILED")
+        self.document(status_file, certified(first_status))
+        rollback = self.capture("shared-rollback-refused.json", check, 11)
+        require(rollback["decision"]["reason"] == "SHARED_STATUS_ROLLBACK", "SHARED_DEMO_ROLLBACK_NOT_ENFORCED")
+
     def run(self):
         self.capture("doctor.json", (*CLI, "doctor", "--pm2", str(self.pm2)))
         self.capture("rebuild.json", (sys.executable, str(REPO / "examples/rebuild-proof/prove.py"), "--zip-fingerprint"))
@@ -265,6 +368,7 @@ def main():
     parser = ArgumentParser(description="Run and capture the offline Mona release-admission and PM2 demo")
     parser.add_argument("--pm2", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--shared", action="store_true")
     args = parser.parse_args()
     output = args.out.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -273,10 +377,11 @@ def main():
         demo = Demo(Path(directory), output, args.pm2.absolute())
         os.environ["PM2_HOME"] = demo.env["PM2_HOME"]
         try:
-            demo.run()
+            demo.shared() if args.shared else demo.run()
         finally:
             demo.pm2_command("kill", check=False)
-        (output / "manifest.json").write_text(json.dumps({"reproduce": "make demo", "artifacts": demo.commands},
+        command = "make demo-shared" if args.shared else "make demo"
+        (output / "manifest.json").write_text(json.dumps({"reproduce": command, "artifacts": demo.commands},
                                                          indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(f"Captured {len(demo.commands)} verified demo outputs in {output}")
 
