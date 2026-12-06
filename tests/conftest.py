@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 from pathlib import Path
 
@@ -7,8 +7,8 @@ import pytest
 
 from mona_subnet.journal import RoundJournal
 from mona_subnet.protocol import (
-    CandidateOpening, ReleaseCore, ReleaseIntent, SubnetInstance, WheelTarget, WitnessCommit,
-    WitnessSeat, candidate_commitment, witness_commitment,
+    BuildEvidence, CandidateOpening, ReferenceResult, ReleaseCore, ReleaseIntent, SubnetInstance, WheelTarget,
+    WitnessCommit, WitnessReveal, WitnessSeat, candidate_commitment, witness_commitment,
 )
 from mona_subnet.trust import FixtureTrust, Roster
 from mona_subnet.wire import sign
@@ -52,6 +52,23 @@ class Actors:
         nonce = nonce or hashed(seat_id)
         message = WitnessCommit(intent.id, seat_id, witness_commitment(intent.id, seat, artifact, nonce))
         return self.sign(message, seat.participant)
+
+    def build(self, intent, builder, workflow, artifact, **changes):
+        core = self.trust.core
+        message = BuildEvidence(intent.id, builder, core.source_bundle, core.recipe, core.build_inputs, core.toolchain,
+                                core.target, artifact, 460)
+        return self.sign(replace(message, **changes), workflow)
+
+    def reveal(self, intent, seat_id="alpha", artifact=ORIGINAL, nonce=None, workflow=None, **evidence_changes):
+        seat = self.trust.roster.seat(seat_id)
+        evidence = self.build(intent, seat_id, workflow or seat.workflow, artifact, **evidence_changes)
+        message = WitnessReveal(intent.id, seat_id, artifact, nonce or hashed(seat_id), evidence.id)
+        return self.sign(message, seat.participant), evidence
+
+    def reference(self, intent, artifact=ORIGINAL, expires_at=440, *, disputed=False):
+        roster = self.trust.roster
+        evidence = self.build(intent, roster.reference, roster.reference_workflow, artifact)
+        return self.sign(ReferenceResult(intent.id, artifact, evidence.id, disputed, expires_at), roster.reference), evidence
 
 
 @pytest.fixture
