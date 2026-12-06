@@ -1,0 +1,267 @@
+from __future__ import annotations
+
+from argparse import ArgumentParser
+from collections.abc import Callable
+from dataclasses import dataclass
+from hashlib import file_digest
+import json
+import os
+from pathlib import Path
+import sqlite3
+import stat
+import sys
+from tempfile import TemporaryDirectory
+import time
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+
+from .build_runner import BuildSpec, isolated_build
+from .journal import Channel, RoundJournal
+from .protocol import BuildEvidence, ReleaseCore
+from .round_runtime import RoundVerifier, WitnessRound
+from .round_transport import RoundClient, RoundServer, TransportUnavailable
+from .scoring import QUORUM, QuorumReport
+from .trust import PinnedRoundTrust, Roster
+from .wire import Envelope, ProtocolError, canonical, decode_record, hex_bytes, identifier, require, sign
+from .worker import persist_once
+
+
+Clock = Callable[[], int]
+Sign = Callable[[bytes], bytes]
+Signer = Callable[[str, PinnedRoundTrust], Sign]
+MAX_DOCUMENT = 512 * 1024
+
+
+def epoch_seconds() -> int:
+    return int(time.time())
+
+
+def read_document(path: Path) -> bytes:
+    with path.open("rb") as handle:
+        data = handle.read(MAX_DOCUMENT + 1)
+    require(len(data) <= MAX_DOCUMENT, "ROUND_DOCUMENT_TOO_LARGE")
+    return data
+
+
+def external_signer(issuer: str, trust: PinnedRoundTrust) -> Sign:
+    identifier(issuer)
+    directory = Path(os.environ.get("MONA_SIGNER_DIR", ""))
+    require(directory.is_absolute(), "MONA_SIGNER_DIR_MUST_BE_ABSOLUTE")
+    descriptor = os.open(directory / issuer, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, "rb") as handle:
+        details = os.fstat(handle.fileno())
+        require(stat.S_ISREG(details.st_mode) and details.st_uid == os.getuid() and details.st_mode & 0o077 == 0,
+                "UNSAFE_PROTOCOL_SIGNER")
+        raw = handle.read(66).strip().decode("ascii")
+    hex_bytes(raw, 32)
+    key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(raw))
+    require(key.public_key().public_bytes_raw() == trust.keys[issuer].public_bytes_raw(), "WRONG_PROTOCOL_SIGNER")
+    return key.sign
+
+
+@dataclass(frozen=True, slots=True)
+class RoundPlan:
+    trust: PinnedRoundTrust
+    input: Path
+
+    @classmethod
+    def read(cls, directory: Path) -> RoundPlan:
+        core = decode_record(ReleaseCore, read_document(directory / "core.json"))
+        roster = decode_record(Roster, read_document(directory / "roster.json"))
+        raw = json.loads(read_document(directory / "keys.json"))
+        require(type(raw) is dict, "INVALID_ROUND_KEYS")
+        keys = {}
+        for issuer, encoded in raw.items():
+            hex_bytes(encoded, 32)
+            keys[issuer] = Ed25519PublicKey.from_public_bytes(bytes.fromhex(encoded))
+        return cls(PinnedRoundTrust(core, roster, keys, True), directory)
+
+    def envelope(self, name: str) -> Envelope:
+        return Envelope.from_bytes(read_document(self.input / f"{name}.json"))
+
+
+def _state(root: Path, name: str) -> Path:
+    destination = root / name
+    destination.mkdir(mode=0o700, parents=True, exist_ok=True)
+    require(destination.is_dir() and not destination.is_symlink(), "UNSAFE_NEURON_STATE")
+    return destination
+
+
+def witness_round(endpoint: RoundClient, plan: RoundPlan, intent: Envelope, seat_id: str, state: Path,
+                  *, clock: Clock, signer: Signer, build_timeout: float) -> None:
+    trust, core = plan.trust, plan.trust.core
+    trust.intent(intent)
+    seat = trust.roster.seat(seat_id)
+    path = _state(state, intent.id)
+    if not core.frozen_at <= clock() < core.reveal_close or (path / "revealed").exists():
+        return
+    witness = WitnessRound(trust, intent, seat_id, path / "opening.json", clock)
+    if clock() < core.commit_close:
+        if (path / "committed").exists():
+            return
+
+        with TemporaryDirectory(dir=path, prefix="build-") as workspace:
+            def rebuild():
+                spec = decode_record(BuildSpec, read_document(plan.input / "build.json"))
+                budget = min(build_timeout, core.commit_close - clock())
+                require(budget > 0, "COMMIT_CLOSED")
+                wheel = isolated_build(spec, core, plan.input / "source", Path(workspace), timeout=budget)
+                with wheel.open("rb") as artifact:
+                    digest = file_digest(artifact, "sha256").hexdigest()
+                proof = BuildEvidence(intent.id, seat_id, core.source_bundle, core.recipe, core.build_inputs,
+                                      core.toolchain, core.target, digest, core.expires_at)
+                return wheel, sign(proof, seat.workflow, signer(seat.workflow, trust))
+
+            commitment = witness.commit(rebuild, signer(seat.participant, trust))
+        endpoint.send(Channel.COMMIT, commitment)
+        persist_once(path / "committed", commitment.id.encode("ascii"))
+    elif witness.spool.exists():
+        opening, evidence = witness.reveal()
+        endpoint.send(Channel.REVEAL, opening, evidence)
+        persist_once(path / "revealed", opening.id.encode("ascii"))
+
+
+def validator_round(plan: RoundPlan, intent: Envelope, path: Path, *, port: int, clock: Clock,
+                    signer: Signer) -> Envelope:
+    trust, core = plan.trust, plan.trust.core
+    trust.intent(intent)
+    require(clock() >= core.frozen_at, "INTENT_NOT_OPEN")
+    journal = RoundJournal(path / "journal.sqlite3", intent, trust, clock)
+    verifier = RoundVerifier(trust, intent, journal, clock)
+    delivered: set[Channel] = set()
+    with RoundServer(verifier, port) as server:
+        while clock() < core.reveal_close:
+            verifier.advance()
+            if clock() >= core.commit_close:
+                for channel in (Channel.CANDIDATE, Channel.REFERENCE):
+                    if channel in delivered:
+                        continue
+                    try:
+                        message = plan.envelope(channel.value)
+                        evidence = plan.envelope("reference-evidence") if channel is Channel.REFERENCE else None
+                    except FileNotFoundError:
+                        continue
+                    verifier.receive(channel, message, evidence)
+                    delivered.add(channel)
+            server.handle_request()
+    return verifier.finalize(path / "report.json", signer(trust.roster.validator, trust))
+
+
+def release_signal(report: QuorumReport) -> str:
+    if report.reason == "BAD_CANDIDATE_OPENING":
+        return "HOLD_EVIDENCE"
+    if report.reason == "QUORUM_PRESENT" and report.quorum_count >= QUORUM:
+        return "ALLOW_EVIDENCE" if report.candidate_digest == report.reference_digest else "HOLD_EVIDENCE"
+    return "UNKNOWN_EVIDENCE"
+
+
+def _emit(event: str, **fields: object) -> None:
+    print(canonical({"event": event, **fields}).decode("ascii"), flush=True)
+
+
+def _exclusive(state: Path) -> int:
+    from fcntl import LOCK_EX, LOCK_NB, flock
+
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    require(state.is_dir() and not state.is_symlink(), "UNSAFE_NEURON_STATE")
+    descriptor = os.open(state / "neuron.lock", os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        flock(descriptor, LOCK_EX | LOCK_NB)
+    except OSError:
+        os.close(descriptor)
+        raise ProtocolError("NEURON_STATE_IN_USE") from None
+    return descriptor
+
+
+def witness_main(argv: list[str] | None = None) -> int:
+    parser = ArgumentParser(prog="mona-witness")
+    parser.add_argument("--endpoint", required=True)
+    parser.add_argument("--seat", required=True)
+    parser.add_argument("--inbox", type=Path, required=True)
+    parser.add_argument("--state", type=Path, required=True)
+    parser.add_argument("--build-timeout", type=float, default=60)
+    args = parser.parse_args(argv)
+    try:
+        identifier(args.seat)
+        require(0 < args.build_timeout <= 90, "INVALID_BUILD_TIMEOUT")
+        client = RoundClient(args.endpoint)
+        lock = _exclusive(args.state)
+        try:
+            failures = 0
+            last = None
+            while True:
+                delay = 0.25
+                try:
+                    intent = client.intent()
+                    plan = RoundPlan.read(args.inbox / intent.id)
+                    witness_round(client, plan, intent, args.seat, args.state, clock=epoch_seconds,
+                                  signer=external_signer, build_timeout=args.build_timeout)
+                except (TransportUnavailable, FileNotFoundError):
+                    failures = min(failures + 1, 4)
+                    delay = 0.25 * (2 ** failures)
+                except (ProtocolError, OSError, ValueError) as error:
+                    reason = str(error) if isinstance(error, ProtocolError) else type(error).__name__
+                    if reason != last:
+                        _emit("witness_deferred", reason=reason)
+                    last = reason
+                    delay = 1
+                else:
+                    last, failures = None, 0
+                time.sleep(delay)
+        finally:
+            os.close(lock)
+    except KeyboardInterrupt:
+        return 0
+    except (ValueError, OSError) as error:
+        print(str(error) if isinstance(error, ProtocolError) else type(error).__name__, file=sys.stderr)
+        return 2
+
+
+def validator_main(argv: list[str] | None = None) -> int:
+    parser = ArgumentParser(prog="mona-validator")
+    parser.add_argument("--inbox", type=Path, required=True)
+    parser.add_argument("--state", type=Path, required=True)
+    parser.add_argument("--port", type=int, default=8787)
+    args = parser.parse_args(argv)
+    try:
+        require(0 < args.port <= 65535, "INVALID_ROUND_PORT")
+        require(args.inbox.is_dir(), "ROUND_INBOX_MISSING")
+        lock = _exclusive(args.state)
+        try:
+            while True:
+                pending = []
+                for item in args.inbox.iterdir():
+                    if not item.is_dir() or len(item.name) != 64 or item.name.startswith("."):
+                        continue
+                    path = _state(args.state, item.name)
+                    if (path / "completed").exists():
+                        continue
+                    plan = RoundPlan.read(item)
+                    pending.append((plan.trust.core.frozen_at, item.name, plan, path))
+                for start, intent_id, plan, path in sorted(pending):
+                    if start > epoch_seconds():
+                        break
+                    intent = plan.envelope("intent")
+                    require(intent.id == intent_id, "ROUND_DIRECTORY_ID_MISMATCH")
+                    try:
+                        report = validator_round(plan, intent, path, port=args.port, clock=epoch_seconds,
+                                                 signer=external_signer)
+                    except ProtocolError as error:
+                        result = {"intent_id": intent_id, "signal": "UNKNOWN_EVIDENCE", "reason": str(error)}
+                    except (OSError, sqlite3.OperationalError) as error:
+                        _emit("validator_deferred", intent_id=intent_id, reason=type(error).__name__)
+                        continue
+                    else:
+                        verified = plan.trust.verify(report, QuorumReport, issuer=plan.trust.roster.validator)
+                        result = {"intent_id": intent_id, "report_id": report.id, "signal": release_signal(verified),
+                                  "reason": verified.reason, "groups": verified.quorum_count}
+                    persist_once(path / "completed", canonical(result))
+                    _emit("round_completed", **result)
+                time.sleep(0.25)
+        finally:
+            os.close(lock)
+    except KeyboardInterrupt:
+        return 0
+    except (ValueError, OSError) as error:
+        print(str(error) if isinstance(error, ProtocolError) else type(error).__name__, file=sys.stderr)
+        return 2

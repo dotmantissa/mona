@@ -12,10 +12,13 @@ dependencies = ["cryptography==51.0.1", "packaging==24.2"]
 
 [project.scripts]
 mona = "mona.cli:main"
+mona-witness = "mona_subnet.neurons:witness_main"
+mona-validator = "mona_subnet.neurons:validator_main"
 
 [project.optional-dependencies]
 test = ["hatchling==1.27.0", "pytest==9.2.0"]
 chain = ["substrate-interface==1.9.0"]
+witness = ["hatchling==1.27.0"]
 registry = ["pypi-attestations==0.0.32"]
 
 [tool.hatch.build.targets.wheel]
