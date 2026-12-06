@@ -4,6 +4,8 @@ This is a **public Bittensor testnet** audit for Mona. Publisher, witness, refer
 
 The later [validator permit snapshot](validator-permits-677.json) is from finalized block `8604444`. It shows three registered UIDs and only UID 0 permitted. The new threshold gate is tested against controlled rows; a two-validator application and a deliberate minority deviation were **not verified on chain**. Keep UIDs 1 and 2 as witnesses and enroll at least one additional permitted testnet validator for agreement, or two for a separate deviator. The local environment's Docker socket rejected access. No registration, stake, or hyperparameter change was made for this check.
 
+Final read-only verification on **December 6, 2026** repeated both application audit commands successfully. The [fresh finalized snapshot](final-chain-677.json) at height `8604597` still showed the original three hotkeys, only UID 0 permitted, and the subnet active. No new commitment is pending from these checks.
+
 ## Reproduce
 
 With [Mona installed](../README.md#install-and-test), install the chain extra and run the read-only audit from the repository root:

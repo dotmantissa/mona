@@ -22,7 +22,8 @@ A subnet could coordinate independent builders not governed by one operator and 
 ## Submission checklist
 
 - [x] Project overview and Track 1 (Build a Subnet): Mona, Python release admission and recall.
-- [x] Open-source project: `dotmantissa/mona`; [setup](../README.md#install-and-test) and [technical evidence](../README.md#verified-claims).
+- [x] Public source repository: `dotmantissa/mona`; [setup](../README.md#install-and-test) and [technical evidence](../README.md#verified-claims).
+- [ ] Publish the maintainer-approved open-source license; the public repository does not currently include one.
 - [x] Working prototype: `make demo`; [captured artifacts](../demo/evidence/manifest.json).
 - [x] Testnet deployment: Bittensor public testnet, NetUID `677`; use the [finalized application receipt](../evidence/chain.md#automated-validator-commitment), not a pending commit.
 - [x] Written pitch and [prior work disclosure](../README.md#public-testnet).
@@ -34,3 +35,7 @@ A subnet could coordinate independent builders not governed by one operator and 
 - Only one validator had a permit in the [finalized prerequisite snapshot](../evidence/validator-permits-677.json). Add one permitted validator to demonstrate agreement; add two to test a distinct deviator while preserving both witnesses. The current evidence cannot establish Yuma clipping.
 - The original divergent wheel and an independently provisioned four-host (or container) matrix are needed for the [cross-host reproducibility claim](../evidence/rebuild-toolchain.md).
 - Same-host demonstrations do not prove the absence of candidate-side vulnerabilities, independent controls, sustainable token economics, or operator demand. A rebuild match alone must not replace source review.
+
+## Final verification
+
+At `97be9f1`, a fresh clone and a second fresh clone in a Bubblewrap namespace used CPython 3.12.12, hash-locked Python wheels, and locked PM2 7.1.4. Both completed the README install, all 89 tests with zero skips, doctor, the byte rebuild proof, and `make demo`. The namespace reused the host kernel and system libraries; it is not independent-host evidence. The first clone also reproduced both `mona simulate` receipts and the `mona compare` output, and verified all 80 study captures. The two historical testnet applications were re-audited read-only against the public endpoint. See the [finalized record](../evidence/final-chain-677.json).

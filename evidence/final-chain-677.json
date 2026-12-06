@@ -1,0 +1,27 @@
+{
+  "CommitRevealWeightsEnabled": true,
+  "FirstEmissionBlockNumber": 8600180,
+  "MaxAllowedValidators": 64,
+  "NetworkRegisteredAt": 8600175,
+  "RevealPeriodEpochs": 1,
+  "SubtokenEnabled": true,
+  "Tempo": 360,
+  "WeightsSetRateLimit": 100,
+  "WeightsVersionKey": 0,
+  "block": "53572736c61a21ad194458af9a6197f14d3610f9ec7c3e268f1c9ded13a235f8",
+  "checked_at": "2026-12-06T22:51:44.748434+00:00",
+  "commit_reveal_version": 4,
+  "height": 8604597,
+  "hotkeys": [
+    "5EsgpSHgZUSazQbZAi93cfG2e4NhGtvM6nnk3Dv92knvgRJw",
+    "5DtjT4rVCkZH4sHLdso4Uqe2adWrE2TNSSsMixqXHwh5yfh2",
+    "5FnDEJSEfsQUrKjtnZcvrMuVfeRKZgguu7yXnHDu7ynn2vrM"
+  ],
+  "netuid": 677,
+  "permits": [
+    true,
+    false,
+    false
+  ],
+  "stake_threshold": 0
+}
