@@ -94,3 +94,13 @@ mona receipt --policy policy.json verify --receipt receipt.json --build-key "$MO
 ```
 
 `verify` checks the three-of-four signed transcript, publisher opening, in-window witness commitments, signed build evidence, and candidate SHA-256. It exits `0` for `MATCH`, `10` for `MISMATCH`, `11` for `UNKNOWN`, or `2` for invalid, expired or untrusted input. `MATCH` covers one wheel's bytes, not dependency safety, revocation freshness, provenance beyond the configured keys or deployment. This slice does not hook into `mona upgrade`. Reproduce the local signed-fixture workflow with `pytest -q tests/test_shared_receipts.py`.
+
+## Testnet preflight
+
+Run from the repository root using the environment with the `chain` extra installed:
+
+```bash
+timeout 45s env PYTHONPATH=src python scripts/audit_testnet.py --preflight
+```
+
+This checks one finalized state, prints JSON, and never opens a wallet or submits a transaction. Exit `2` means missing prerequisites or an invalid read; `0` only means the minimum role counts and current commit configuration are present. It does not establish stake distribution, group independence, weight application, or Yuma clipping. Run it again after registration and verify active stake and target assignments before writing any experiment weights.

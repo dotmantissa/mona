@@ -11,11 +11,9 @@ import sys
 from tempfile import TemporaryDirectory
 import time
 
-from websocket import WebSocketException
-
 from mona_subnet.chain import ChainUnavailable, SubstrateReader, WeightProposal, finalized_subnet
 from mona_subnet.neuron_chain import Submission
-from mona_subnet.wire import canonical, decode_record, framed_hash, require
+from mona_subnet.wire import ProtocolError, canonical, decode_record, framed_hash, require
 
 
 ENDPOINT = "wss://test.finney.opentensor.ai:443"
@@ -27,6 +25,41 @@ SETTINGS = (
     "Tempo", "RevealPeriodEpochs", "CommitRevealWeightsEnabled", "WeightsVersionKey", "WeightsSetRateLimit",
     "MinAllowedWeights", "MaxWeightsLimit", "LastEpochBlock", "PendingEpochAt", "SubnetEpochIndex",
 )
+
+
+def preflight(reader, subnet, *, now):
+    require(subnet.genesis == GENESIS and subnet.netuid == NETUID, "WRONG_TESTNET_SUBNET")
+    head = finalized_subnet(reader, subnet, now, 180)
+
+    def storage(name, keys=(NETUID,)):
+        return reader.value("SubtensorModule", name, keys, head.block)
+
+    seats = storage("SubnetworkN")
+    permits = storage("ValidatorPermit")
+    require(type(seats) is int and type(permits) is list and len(permits) == seats
+            and all(type(value) is bool for value in permits), "INVALID_PERMIT_SNAPSHOT")
+    settings = {name: storage(name) for name in SETTINGS}
+    settings["CommitRevealWeightsVersion"] = storage("CommitRevealWeightsVersion", ())
+    settings["StakeThreshold"] = reader.rpc.query("SubtensorModule", "StakeThreshold", [],
+                                                   block_hash=f"0x{head.block}").value
+    runtime = reader.rpc.rpc_request("state_getRuntimeVersion", [f"0x{head.block}"])["result"]["specVersion"]
+    permitted_uids = [uid for uid, permit in enumerate(permits) if permit]
+    witness_slots = seats - len(permitted_uids)
+    blockers = []
+    if len(permitted_uids) < 3:
+        blockers.append({"code": "INSUFFICIENT_VALIDATOR_PERMITS", "missing": 3 - len(permitted_uids)})
+    if witness_slots < 5:
+        blockers.append({"code": "INSUFFICIENT_NONVALIDATOR_UIDS", "missing": 5 - witness_slots})
+    if any(settings[name] is None for name in ("Tempo", "MinAllowedWeights", "MaxWeightsLimit", "WeightsVersionKey",
+                                               "WeightsSetRateLimit", "StakeThreshold", "CommitRevealWeightsEnabled")):
+        blockers.append({"code": "MISSING_RUNTIME_SETTINGS"})
+    if (settings["CommitRevealWeightsEnabled"] is not True or settings["CommitRevealWeightsVersion"] != 4
+            or settings["RevealPeriodEpochs"] is None):
+        blockers.append({"code": "UNSUPPORTED_COMMIT_REVEAL_CONFIGURATION"})
+    return {"netuid": NETUID, "block": head.block, "height": head.height, "observed_at": head.observed_at,
+            "runtime_spec_version": runtime, "permitted_uids": permitted_uids, "nonvalidator_uids": witness_slots,
+            "settings": settings, "blockers": blockers, "topology_and_settings_present": not blockers,
+            "acceptance_verified": False}
 
 
 def _extrinsic(reader, claim, name, event_name, attributes):
@@ -228,13 +261,37 @@ def audit_neuron_commit(evidence, application_block=None):
 
 def main():
     parser = ArgumentParser(description="Reproduce Mona's public NetUID 677 evidence without a wallet")
+    parser.add_argument("--preflight", action="store_true", help="read the finalized testnet experiment prerequisites once")
     parser.add_argument("--bundle", type=Path, default=Path("evidence/testnet-677-round.json"))
     parser.add_argument("--snapshot-height", type=int)
     parser.add_argument("--application-block")
     parser.add_argument("--neuron-commit", type=Path, help="verify the SDK daemon's finalized commitment and optional application")
     args = parser.parse_args()
+    if args.preflight and (args.snapshot_height is not None or args.application_block or args.neuron_commit):
+        parser.error("--preflight cannot be combined with a historical or commit audit")
     if args.neuron_commit and args.snapshot_height is not None:
         parser.error("--snapshot-height is not applicable to --neuron-commit")
+    try:
+        from websocket import WebSocketException
+    except ImportError:
+        print(json.dumps({"error": "CHAIN_EXTRAS_REQUIRED", "acceptance_verified": False}))
+        return 2
+    if args.preflight:
+        reader = None
+        try:
+            bundle = json.loads(args.bundle.read_text())
+            proposal = decode_record(WeightProposal, canonical(bundle["round"]["proposal"]))
+            reader = SubstrateReader(ENDPOINT)
+            result = preflight(reader, proposal.subnet, now=int(time.time()))
+        except ProtocolError as error:
+            result = {"netuid": NETUID, "error": str(error), "acceptance_verified": False}
+        except (OSError, WebSocketException, KeyError, TypeError, ValueError):
+            result = {"netuid": NETUID, "error": "PREFLIGHT_READ_FAILED", "acceptance_verified": False}
+        finally:
+            if reader is not None:
+                reader.close()
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0 if result.get("topology_and_settings_present") else 2
     bundle = json.loads((args.neuron_commit or args.bundle).read_text())
     for delay in (2, 5, None):
         try:
@@ -250,4 +307,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
