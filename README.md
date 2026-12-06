@@ -46,7 +46,9 @@ mona recall --profile ops.toml --inventory inventory --csv
 
 ## Public Testnet
 
-Mona is running on **Bittensor public testnet, NetUID `677`**. The subnet registered at finalized block `8,600,175` and [activated at block `8,600,179`](https://polkadot.js.org/apps/?rpc=wss%3A%2F%2Ftest.finney.opentensor.ai%3A443#/explorer/query/0xe81143896b3e50883cf70c312d2b205cd2ea2a4202f4a5e5c74faaf1383dd7d7).
+Mona's subnet is registered and activated on **Bittensor public testnet, NetUID `677`**. Registration finalized at block `8,600,175` and [activation at block `8,600,179`](https://polkadot.js.org/apps/?rpc=wss%3A%2F%2Ftest.finney.opentensor.ai%3A443#/explorer/query/0xe81143896b3e50883cf70c312d2b205cd2ea2a4202f4a5e5c74faaf1383dd7d7).
+
+See the [read-only testnet audit](evidence/chain.md) for canonical block and extrinsic hashes, runtime parameters, and a command that reproduces the findings without a wallet.
 
 - **Owned acceptance:** Witness hotkeys registered as UIDs `1` and `2`. A same-host rebuild round produced two signed qualifying groups, passed the live owner-policy check, and proposed `65,535` for each UID. The [timelocked commitment finalized at block `8,600,309`](https://polkadot.js.org/apps/?rpc=wss%3A%2F%2Ftest.finney.opentensor.ai%3A443#/explorer/query/0x0a5824ed2614a09a3cfcfed8b55daf8c03109942892b0ccf5499209bf0109a8b) for validator UID `0`. The queue entry is verified; automatic reveal and finalized weight application are not yet verified.
 - **Not established:** Independently administered witnesses, a production release pilot, or a benefit over centralized scheduling. The matched same-host comparison produced `10/12` timely qualifying quorums in each arm, with zero false approvals in either arm.

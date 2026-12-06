@@ -1,0 +1,173 @@
+{
+  "activation": {
+    "block": "0xe81143896b3e50883cf70c312d2b205cd2ea2a4202f4a5e5c74faaf1383dd7d7",
+    "call": "start_call",
+    "event": {
+      "attributes": [
+        677,
+        8600180
+      ],
+      "extrinsic": 7,
+      "name": "FirstEmissionBlockNumberSet",
+      "pallet": "SubtensorModule"
+    },
+    "extrinsic": "0xbff64fcd12937f649493757bc36135eea7c05e3444c7d5fa780d5b4d483c1097",
+    "height": 8600179,
+    "system_event": {
+      "attributes": [],
+      "extrinsic": 7,
+      "name": "ExtrinsicSuccess",
+      "pallet": "System"
+    }
+  },
+  "application": null,
+  "commit_only_observation": {
+    "exit_code": 2,
+    "output": {
+      "error": "WEIGHTS_APPLICATION_UNCONFIRMED"
+    }
+  },
+  "commit_settings": {
+    "CommitRevealWeightsEnabled": true,
+    "CommitRevealWeightsVersion": 4,
+    "LastEpochBlock": 8600218,
+    "MaxWeightsLimit": 65535,
+    "MinAllowedWeights": 1,
+    "PendingEpochAt": 0,
+    "RevealPeriodEpochs": 1,
+    "StakeThreshold": 0,
+    "SubnetEpochIndex": 1,
+    "Tempo": 360,
+    "ValidatorPermit": true,
+    "WeightsSetRateLimit": 100,
+    "WeightsVersionKey": 0
+  },
+  "commitment": {
+    "block": "0x0a5824ed2614a09a3cfcfed8b55daf8c03109942892b0ccf5499209bf0109a8b",
+    "call": "commit_timelocked_mechanism_weights",
+    "ciphertext_hash": "0x113d5d7bbed0fe0ed17ec1a461baa706db66804e36ea4f48e9bc1eeaf6d0d069",
+    "drand_round": 34581971,
+    "event": {
+      "attributes": [
+        "5EsgpSHgZUSazQbZAi93cfG2e4NhGtvM6nnk3Dv92knvgRJw",
+        677,
+        "0x113d5d7bbed0fe0ed17ec1a461baa706db66804e36ea4f48e9bc1eeaf6d0d069",
+        34581971
+      ],
+      "extrinsic": 6,
+      "name": "TimelockedWeightsCommitted",
+      "pallet": "SubtensorModule"
+    },
+    "extrinsic": "0x5565e71a105e8f78391a7c6ed2203640aea54cfcbbcf13b2a0fe66d4261391f0",
+    "height": 8600309,
+    "system_event": {
+      "attributes": [],
+      "extrinsic": 6,
+      "name": "ExtrinsicSuccess",
+      "pallet": "System"
+    }
+  },
+  "drand_not_before_utc": "2026-12-06T09:27:57+00:00",
+  "genesis": "8f9cf856bf558a14440e75569c9e58594757048d7b3a84b5d25f6bd978263105",
+  "hotkeys_by_uid": {
+    "0": "5EsgpSHgZUSazQbZAi93cfG2e4NhGtvM6nnk3Dv92knvgRJw",
+    "1": "5DtjT4rVCkZH4sHLdso4Uqe2adWrE2TNSSsMixqXHwh5yfh2",
+    "2": "5FnDEJSEfsQUrKjtnZcvrMuVfeRKZgguu7yXnHDu7ynn2vrM"
+  },
+  "last_validator_update_before_commit": 8600175,
+  "netuid": 677,
+  "network": "Bittensor public testnet",
+  "owner_consistent_with_registration_and_activation": true,
+  "proposal_id": "a670e4d2547eed5b3a432ae17a7e93f3bf23ff2be025262b1ed1b14a508962b7",
+  "registration": {
+    "block": "0x97474e7d4934c0c630758ef7d21afa95fe6ab044b92fecfb0e896051c0a06866",
+    "call": "register_network_with_identity",
+    "event": {
+      "attributes": [
+        677,
+        1
+      ],
+      "extrinsic": 9,
+      "name": "NetworkAdded",
+      "pallet": "SubtensorModule"
+    },
+    "extrinsic": "0xe991a8cf17eb8be11dea93fdcdb862b6c47775da13aabba2ebcc0a2c01b636cb",
+    "height": 8600175,
+    "system_event": {
+      "attributes": [],
+      "extrinsic": 9,
+      "name": "ExtrinsicSuccess",
+      "pallet": "System"
+    }
+  },
+  "report_id": "b4361f4e41614e14f96e4f24cef7b7419f79dccd98a87b2c188fefc8df52de95",
+  "settings": {
+    "CommitRevealWeightsEnabled": true,
+    "CommitRevealWeightsVersion": 4,
+    "LastEpochBlock": 8600218,
+    "MaxWeightsLimit": 65535,
+    "MinAllowedWeights": 1,
+    "PendingEpochAt": 0,
+    "RevealPeriodEpochs": 1,
+    "StakeThreshold": 0,
+    "SubnetEpochIndex": 1,
+    "Tempo": 360,
+    "ValidatorPermit": true,
+    "WeightsSetRateLimit": 100,
+    "WeightsVersionKey": 0
+  },
+  "snapshot": {
+    "block": "58cd2fb775b3200528deb0855a4964068839806ac363eaef4ed3e67046db0a5e",
+    "height": 8600488,
+    "observed_at": 1796548152,
+    "spec_version": 499
+  },
+  "stored_row_at_commit": [],
+  "stored_row_at_snapshot": [],
+  "witnesses": [
+    {
+      "block": "0x926e008f0c488aa7dc94fd059fd5abfd401eedd97921249b8fa3abc844e7e17d",
+      "call": "register_limit",
+      "event": {
+        "attributes": [
+          677,
+          1,
+          "5DtjT4rVCkZH4sHLdso4Uqe2adWrE2TNSSsMixqXHwh5yfh2"
+        ],
+        "extrinsic": 7,
+        "name": "NeuronRegistered",
+        "pallet": "SubtensorModule"
+      },
+      "extrinsic": "0xb6babef0fb86529b3ce69d453ede486a0fab6ecda780965e609f67fedcb01710",
+      "height": 8600292,
+      "system_event": {
+        "attributes": [],
+        "extrinsic": 7,
+        "name": "ExtrinsicSuccess",
+        "pallet": "System"
+      }
+    },
+    {
+      "block": "0x32e0cfe89d1e20b56a07124398299ee96548c09a3ccab35a2095c4fff0d4f9a0",
+      "call": "register_limit",
+      "event": {
+        "attributes": [
+          677,
+          2,
+          "5FnDEJSEfsQUrKjtnZcvrMuVfeRKZgguu7yXnHDu7ynn2vrM"
+        ],
+        "extrinsic": 5,
+        "name": "NeuronRegistered",
+        "pallet": "SubtensorModule"
+      },
+      "extrinsic": "0x85f5682ca978a00de93410a3f897859f3ff02cde78dfe827f82e214b7449946b",
+      "height": 8600296,
+      "system_event": {
+        "attributes": [],
+        "extrinsic": 5,
+        "name": "ExtrinsicSuccess",
+        "pallet": "System"
+      }
+    }
+  ]
+}

@@ -1,0 +1,205 @@
+from __future__ import annotations
+
+from argparse import ArgumentParser
+from dataclasses import asdict
+from datetime import UTC, datetime
+from hashlib import blake2b
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import time
+
+from websocket import WebSocketException
+
+from mona_subnet.chain import ChainUnavailable, SubstrateReader, WeightProposal, finalized_subnet
+from mona_subnet.wire import canonical, decode_record, framed_hash, require
+
+
+ENDPOINT = "wss://test.finney.opentensor.ai:443"
+GENESIS = "8f9cf856bf558a14440e75569c9e58594757048d7b3a84b5d25f6bd978263105"
+NETUID = 677
+QUICKNET_GENESIS = 1_692_803_367
+QUICKNET_PERIOD = 3
+SETTINGS = (
+    "Tempo", "RevealPeriodEpochs", "CommitRevealWeightsEnabled", "WeightsVersionKey", "WeightsSetRateLimit",
+    "MinAllowedWeights", "MaxWeightsLimit", "LastEpochBlock", "PendingEpochAt", "SubnetEpochIndex",
+)
+
+
+def _extrinsic(reader, claim, name, event_name, attributes):
+    block = reader.block_hash(claim["height"])
+    require(block == claim["block"].removeprefix("0x"), "HISTORICAL_BLOCK_HASH_MISMATCH")
+    entries = reader.rpc.get_block(block_hash=f"0x{block}")["extrinsics"]
+    matches = [(index, entry.value) for index, entry in enumerate(entries)
+               if entry.value.get("extrinsic_hash") == claim["extrinsic"]]
+    require(len(matches) == 1, "EXTRINSIC_MISSING_OR_AMBIGUOUS")
+    index, extrinsic = matches[0]
+    call = extrinsic["call"]
+    require(call["call_module"] == "SubtensorModule" and call["call_function"] == name, "WRONG_EXTRINSIC_CALL")
+    events = reader.events(block)
+    matching = [event for event in events if (event.pallet, event.name, event.extrinsic, event.attributes)
+                == ("SubtensorModule", event_name, index, attributes)]
+    require(len(matching) == 1, "EXPECTED_EXTRINSIC_EVENT_MISSING_OR_AMBIGUOUS")
+    success = [event for event in events if (event.pallet, event.name, event.extrinsic)
+               == ("System", "ExtrinsicSuccess", index)]
+    require(len(success) == 1, "EXTRINSIC_NOT_SUCCESSFUL")
+    return extrinsic, {**claim, "call": name, "event": asdict(matching[0]), "system_event": asdict(success[0])}
+
+
+def _observe(bundle, block):
+    with TemporaryDirectory(prefix="mona-testnet-audit-") as directory:
+        work = Path(directory)
+        proof = bundle["round"]
+        proposal = proof["proposal"]
+        core = json.loads(proof["intent"]["payload"])["body"]["core"]
+        inputs = {**{name: proof[name] for name in ("intent", "report", "policy", "roster", "proposal")}, "core": core}
+        for name, data in inputs.items():
+            (work / f"{name}.json").write_bytes(canonical(data))
+        sections = {
+            "deployment": {"alias": "audit", "role": "validator", "root": str(work / "deployment"),
+                           "pm2": "/usr/bin/false", "process": "audit", "health_port": 17001},
+            "authority": {"issuer": proof["policy"]["issuer"], "key": proof["operator_key"]},
+            "round": {"candidate_embargoed": True, "core": "core.json", "roster": "roster.json"},
+            "keys": proof["keys"],
+            "documents": {name: f"{name}.json" for name in ("intent", "policy", "report")},
+            "chain": {"url": ENDPOINT, "owner": "not-used-by-weights-command", "statement": "unused", "max_age": 120},
+            "weights": {"validator": proposal["validator_hotkey"]},
+            "weights.seats": proof["seats"],
+        }
+        lines = ['id = "testnet-audit"', 'state = "state.sqlite"', 'wheelhouse = "incoming"']
+        for section, values in sections.items():
+            lines.extend([f"[{section}]", *(f"{key} = {json.dumps(value)}" for key, value in values.items())])
+        profile = work / "ops.toml"
+        profile.write_text("\n".join(lines), encoding="utf-8")
+        command = [sys.executable, "-m", "mona.cli", "weights", "--profile", str(profile), "observe", "--proposal",
+                   str(work / "proposal.json"), "--block", block]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=90)
+        output = json.loads(result.stdout)
+        if output.get("error") in {"CHAIN_READ_UNAVAILABLE", "CHAIN_HEAD_NOT_FRESH", "CHAIN_CLIENT_UNAVAILABLE"}:
+            raise ChainUnavailable(output["error"])
+        return {"exit_code": result.returncode, "output": output}
+
+
+def audit(bundle, snapshot_height, application_block):
+    proof = bundle["round"]
+    proposal = decode_record(WeightProposal, canonical(proof["proposal"]))
+    require(proposal.subnet.genesis == GENESIS and proposal.subnet.netuid == NETUID, "WRONG_TESTNET_SUBNET")
+    reader = SubstrateReader(ENDPOINT)
+    try:
+        head = finalized_subnet(reader, proposal.subnet, int(time.time()), 120)
+        height = head.height if snapshot_height is None else snapshot_height
+        require(head.height >= height >= bundle["commit"]["height"], "SNAPSHOT_NOT_FINALIZED_OR_TOO_EARLY")
+        block = reader.block_hash(height)
+
+        def storage(item, *keys, at=block):
+            return reader.rpc.query("SubtensorModule", item, list(keys), block_hash=f"0x{at}").value
+
+        registration, registration_receipt = _extrinsic(reader, bundle["registration"], "register_network_with_identity",
+                                                        "NetworkAdded", (NETUID, 1))
+        activation, activation_receipt = _extrinsic(reader, bundle["activation"], "start_call",
+                                                    "FirstEmissionBlockNumberSet", (NETUID, bundle["activation"]["height"] + 1))
+        owner = storage("SubnetOwner", NETUID)
+        require(owner == head.owner == registration["address"] == activation["address"], "SUBNET_OWNER_CHANGED_OR_WRONG_SIGNER")
+        require(storage("NetworkRegisteredAt", NETUID) == bundle["registration"]["height"]
+                and storage("FirstEmissionBlockNumber", NETUID) == bundle["activation"]["height"] + 1
+                and storage("SubtokenEnabled", NETUID) is True, "SUBNET_LIFECYCLE_STORAGE_MISMATCH")
+        identity = storage("SubnetIdentitiesV3", NETUID)
+        require(identity["subnet_name"] == "Mona" and identity["github_repo"] == "https://github.com/dotmantissa/mona",
+                "SUBNET_IDENTITY_MISMATCH")
+        targets = dict(zip((proposal.validator_uid, *proposal.uids), (proposal.validator_hotkey, *proposal.hotkeys), strict=True))
+        require(proposal.validator_uid == 0 and proposal.uids == (1, 2)
+                and storage("SubnetOwnerHotkey", NETUID) == proposal.validator_hotkey, "WRONG_SUBNET_OWNER_HOTKEY")
+        for uid, hotkey in targets.items():
+            require(storage("Keys", NETUID, uid) == hotkey and storage("Uids", NETUID, hotkey) == uid, "UID_MAPPING_CHANGED")
+        witnesses = [_extrinsic(reader, claim, "register_limit", "NeuronRegistered", (NETUID, uid, targets[uid]))[1]
+                     for uid, claim in zip(proposal.uids, bundle["witnesses"], strict=True)]
+        committed = bundle["commit"]
+        extrinsic, commit_receipt = _extrinsic(reader, committed, "commit_timelocked_mechanism_weights",
+                                               "TimelockedWeightsCommitted",
+                                               (proposal.validator_hotkey, NETUID, committed["ciphertext_hash"], committed["drand_round"]))
+        require(extrinsic["address"] == proposal.validator_hotkey, "COMMIT_SIGNER_MISMATCH")
+        commit_block = committed["block"].removeprefix("0x")
+        epoch = storage("SubnetEpochIndex", NETUID, at=commit_block)
+        commit_parameters = {name: storage(name, NETUID, at=commit_block) for name in SETTINGS}
+        commit_parameters.update({name: storage(name, at=commit_block) for name in ("CommitRevealWeightsVersion", "StakeThreshold")})
+        commit_parameters["ValidatorPermit"] = storage("ValidatorPermit", NETUID, at=commit_block)[proposal.validator_uid]
+        arguments = extrinsic["call"]["call_args"]
+        if isinstance(arguments, list):
+            arguments = {item["name"]: item["value"] for item in arguments}
+        require(arguments["commit_reveal_version"] == commit_parameters["CommitRevealWeightsVersion"]
+                and arguments["netuid"] == NETUID and arguments["mecid"] == 0
+                and arguments["reveal_round"] == committed["drand_round"], "COMMIT_PARAMETERS_MISMATCH")
+        queue = storage("TimelockedWeightCommits", NETUID, epoch, at=commit_block)
+        entries = [(commit_height, encrypted, reveal_round) for hotkey, commit_height, encrypted, reveal_round in queue
+                   if hotkey == proposal.validator_hotkey]
+        require(len(entries) == 1, "COMMIT_QUEUE_ENTRY_MISSING_OR_AMBIGUOUS")
+        commit_height, ciphertext, reveal = entries[0]
+        digest = "0x" + blake2b(bytes.fromhex(ciphertext[2:]), digest_size=32).hexdigest()
+        require((commit_height, digest, reveal) == (committed["height"], committed["ciphertext_hash"], committed["drand_round"]),
+                "COMMIT_QUEUE_ENTRY_MISMATCH")
+        parent_block = reader.block_hash(commit_height - 1)
+        previous_update = storage("LastUpdate", NETUID, at=parent_block)[proposal.validator_uid]
+        require(previous_update == 0 or commit_height - previous_update >= commit_parameters["WeightsSetRateLimit"],
+                "COMMIT_RATE_LIMIT_HISTORY_MISMATCH")
+        observed = _observe(bundle, committed["block"])
+        require(observed == {"exit_code": 2, "output": {"error": "WEIGHTS_APPLICATION_UNCONFIRMED"}}, "COMMIT_IS_NOT_APPLICATION")
+        settings = {name: storage(name, NETUID) for name in SETTINGS}
+        settings.update({name: storage(name) for name in ("CommitRevealWeightsVersion", "StakeThreshold")})
+        settings["ValidatorPermit"] = storage("ValidatorPermit", NETUID)[proposal.validator_uid]
+        prior_row = storage("Weights", NETUID, proposal.validator_uid, at=commit_block)
+        seconds = QUICKNET_GENESIS + (reveal - 1) * QUICKNET_PERIOD
+        runtime = reader.rpc.rpc_request("state_getRuntimeVersion", [f"0x{block}"])["result"]
+        result = {"network": "Bittensor public testnet", "genesis": GENESIS, "netuid": NETUID,
+                  "snapshot": {"height": height, "block": block, "observed_at": reader.value("Timestamp", "Now", (), block) // 1000,
+                               "spec_version": runtime["specVersion"]},
+                  "registration": registration_receipt, "activation": activation_receipt, "witnesses": witnesses,
+                  "owner_consistent_with_registration_and_activation": True, "hotkeys_by_uid": targets,
+                  "settings": settings, "commitment": commit_receipt, "drand_not_before_utc": datetime.fromtimestamp(seconds, UTC).isoformat(),
+                  "commit_settings": commit_parameters, "last_validator_update_before_commit": previous_update,
+                  "stored_row_at_snapshot": storage("Weights", NETUID, proposal.validator_uid),
+                  "stored_row_at_commit": prior_row,
+                  "report_id": proposal.report_id, "proposal_id": framed_hash("weight-proposal", asdict(proposal)),
+                  "commit_only_observation": observed}
+        if application_block:
+            applied = _observe(bundle, application_block)
+            require(applied["exit_code"] == 0, f"APPLICATION_OBSERVATION_FAILED: {applied['output']}")
+            observation = applied["output"]
+            require(commit_height < observation["height"] <= height and observation["report_id"] == proposal.report_id,
+                    "APPLICATION_OUTSIDE_AUDIT")
+            parent = reader.block_hash(observation["height"] - 1)
+            require(all(storage("LastUpdate", NETUID, at=at)[proposal.validator_uid] == commit_height
+                        for at in (parent, observation["block"])),
+                    "ANOTHER_WEIGHT_UPDATE_PRECEDED_APPLICATION")
+            events = reader.events(observation["block"])
+            result["application"] = {"observation": applied,
+                                     "events": [asdict(events[observation[index]]) for index in ("weights_set_event", "confirmation_event")]}
+        else:
+            result["application"] = None
+        return result
+    finally:
+        reader.close()
+
+
+def main():
+    parser = ArgumentParser(description="Reproduce Mona's public NetUID 677 evidence without a wallet")
+    parser.add_argument("--bundle", type=Path, default=Path("evidence/testnet-677-round.json"))
+    parser.add_argument("--snapshot-height", type=int)
+    parser.add_argument("--application-block")
+    args = parser.parse_args()
+    bundle = json.loads(args.bundle.read_text())
+    for delay in (2, 5, None):
+        try:
+            receipt = audit(bundle, args.snapshot_height, args.application_block)
+        except (ChainUnavailable, OSError, WebSocketException):
+            if delay is None:
+                raise
+            time.sleep(delay)
+        else:
+            print(json.dumps(receipt, indent=2, sort_keys=True))
+            return
+
+
+if __name__ == "__main__":
+    main()

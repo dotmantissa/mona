@@ -1,0 +1,27 @@
+# NetUID 677 Chain Evidence
+
+This is a **public Bittensor testnet** audit for Mona. Publisher, witness, reference, and validator roles in this run were project-operated. There is no claim of independent operators, multiple-validator consensus, or a production deployment. The verifier trusts the pinned testnet RPC for finalized state; it is not a light client.
+
+## Reproduce
+
+With [Mona installed](../README.md#install-and-test), install the chain extra and run the read-only audit from the repository root:
+
+```bash
+.venv/bin/python -m pip install '.[chain]'
+.venv/bin/python scripts/audit_testnet.py --snapshot-height 8600488
+```
+
+The [signed round and transaction anchors](testnet-677-round.json) are the audit inputs. The [finalized snapshot and CLI receipt](testnet-677.json) are the captured outputs. No wallet, signing, or hyperparameter changes are required. Historical queries need an RPC that retains state at the audited blocks. `--application-block` verifies an explicit later finalized block through the same `mona weights observe` command used by operators.
+
+## Finalized Records
+
+| Check | Finalized Height | Evidence |
+|---|---:|---|
+| Registration | 8,600,175 | Successful `register_network_with_identity`, `NetworkAdded(677, 1)`, registration storage. |
+| Activation | 8,600,179 | Successful `start_call`, `FirstEmissionBlockNumberSet(677, 8600180)`, active subtoken. |
+| Project-operated witness registrations | 8,600,292 and 8,600,296 | Successful `register_limit`, `NeuronRegistered` for UIDs 1 and 2. |
+| Owner and identity | 8,600,488 | The stored owner agrees with the registration and activation signers; the owner hotkey is UID 0. Identity links to `dotmantissa/mona`. |
+| Timelocked weight commit | 8,600,309 | Successful commit signed by UID 0's hotkey; the queue ciphertext hashes to the finalized `TimelockedWeightsCommitted` event. |
+| Weight application | Not verified at snapshot | The validator's row was empty at block 8,600,488. Running `mona weights observe` against the commitment block returned exit `2` and `WEIGHTS_APPLICATION_UNCONFIRMED`. |
+
+The pinned [official Bittensor commit documentation](https://github.com/RaoFoundation/subtensor/blob/3efc1d78cd9f64f8e27a40cada82669295782f5f/docs/tx/commit-weights.mdx) specifies automatic reveal; there is no separate transaction to send. The [runtime](https://github.com/RaoFoundation/subtensor/blob/3efc1d78cd9f64f8e27a40cada82669295782f5f/pallets/subtensor/src/coinbase/reveal_commits.rs) requires the eligible reveal epoch and the named drand pulse. Snapshot parameters were tempo `360`, commit-reveal enabled at protocol version `4`, reveal delay `1` epoch, weight version key `0`, weight rate limit `100` blocks, stake threshold `0`, and validator permit `true`. The audited commit was queued for drand quicknet round `34581971`; the earliest pulse wall time is **2026-12-06 09:27:57 UTC / 10:27:57 Lagos**. It is not a finality estimate. The rate and permit did not prevent submission; no retry or parameter change was made.
