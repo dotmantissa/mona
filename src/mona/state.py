@@ -80,6 +80,8 @@ class State:
                     CREATE TABLE IF NOT EXISTS revocations (profile TEXT PRIMARY KEY, state BLOB NOT NULL);
                     CREATE TABLE IF NOT EXISTS policies (profile TEXT PRIMARY KEY, version INTEGER NOT NULL, id TEXT NOT NULL);
                     CREATE TABLE IF NOT EXISTS alerts (profile TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(profile,id));
+                    CREATE TABLE IF NOT EXISTS shared_status (
+                        scope TEXT PRIMARY KEY, revision INTEGER NOT NULL, id TEXT NOT NULL, forked INTEGER NOT NULL);
                 """)
             if write:
                 connection.execute("PRAGMA synchronous = FULL")
@@ -124,3 +126,22 @@ class State:
     def claim_alert(self, profile: str, alert_id: str) -> bool:
         with self._connect(write=True) as connection:
             return connection.execute("INSERT OR IGNORE INTO alerts VALUES (?, ?)", (profile, alert_id)).rowcount == 1
+
+    def floor_status(self, scope: str, lineage: tuple[str, ...], *, persist: bool) -> None:
+        require(bool(lineage), "SHARED_STATUS_MISSING")
+        forked = False
+        with self._connect(write=persist) as connection:
+            if not connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'shared_status'").fetchone():
+                return
+            floor = connection.execute("SELECT revision, id, forked FROM shared_status WHERE scope = ?", (scope,)).fetchone()
+            if floor is not None:
+                revision, head, flagged = floor
+                require(not flagged, "SHARED_STATUS_FORK")
+                require(len(lineage) >= revision, "SHARED_STATUS_ROLLBACK")
+                forked = lineage[revision - 1] != head
+            if persist and forked:
+                connection.execute("UPDATE shared_status SET forked = 1 WHERE scope = ?", (scope,))
+            elif persist and (floor is None or len(lineage) > floor[0]):
+                connection.execute("INSERT OR REPLACE INTO shared_status VALUES (?, ?, ?, 0)",
+                                   (scope, len(lineage), lineage[-1]))
+        require(not forked, "SHARED_STATUS_FORK")

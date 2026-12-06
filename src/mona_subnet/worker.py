@@ -9,6 +9,7 @@ import secrets
 from tempfile import NamedTemporaryFile
 
 from .protocol import BuildEvidence, WitnessCommit, WitnessReveal, witness_commitment
+from .shared_receipts import SharedRoundTrust
 from .trust import PinnedRoundTrust
 from .wire import Envelope, canonical, decode_record, require, sign
 
@@ -37,7 +38,7 @@ def persist_once(path: Path, content: bytes) -> None:
         os.close(directory)
 
 
-def commit_build(trust: PinnedRoundTrust, intent_envelope: Envelope, seat_id: str, wheel: Path,
+def commit_build(trust: PinnedRoundTrust | SharedRoundTrust, intent_envelope: Envelope, seat_id: str, wheel: Path,
                  workflow_evidence: Envelope, private_spool: Path, signer: Callable[[bytes], bytes],
                  *, now: int) -> Envelope:
     intent = trust.intent(intent_envelope)
@@ -60,7 +61,8 @@ def commit_build(trust: PinnedRoundTrust, intent_envelope: Envelope, seat_id: st
     return sealed
 
 
-def resume_commit(trust: PinnedRoundTrust, intent: Envelope, seat_id: str, private_spool: Path, *, now: int) -> Envelope:
+def resume_commit(trust: PinnedRoundTrust | SharedRoundTrust, intent: Envelope, seat_id: str, private_spool: Path,
+                  *, now: int) -> Envelope:
     core = trust.intent(intent).core
     require(trust.candidate_embargoed and core.frozen_at <= now < core.commit_close, "COMMIT_NOT_OPEN")
     pending = decode_record(PendingOpening, private_spool.read_bytes())
@@ -76,7 +78,8 @@ def resume_commit(trust: PinnedRoundTrust, intent: Envelope, seat_id: str, priva
     return pending.commitment
 
 
-def reveal_build(trust: PinnedRoundTrust, intent: Envelope, private_spool: Path, *, now: int) -> tuple[Envelope, Envelope]:
+def reveal_build(trust: PinnedRoundTrust | SharedRoundTrust, intent: Envelope, private_spool: Path,
+                 *, now: int) -> tuple[Envelope, Envelope]:
     core = trust.intent(intent).core
     require(core.commit_close <= now < core.reveal_close, "REVEAL_NOT_OPEN")
     pending = decode_record(PendingOpening, private_spool.read_bytes())

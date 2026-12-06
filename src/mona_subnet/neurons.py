@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from argparse import ArgumentParser
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from hashlib import file_digest
 import json
 import os
@@ -24,14 +24,16 @@ from .protocol import BuildEvidence, IncentiveIntent, ReferenceChallenge, Refere
 from .round_runtime import RoundVerifier, WitnessRound
 from .round_transport import RoundClient, RoundServer, TransportUnavailable
 from .scoring import QUORUM, QuorumReport, verify_report
+from .shared_receipts import SharedPolicy, SharedRoundTrust, attest_transcript, canonical_transcript
 from .trust import AdjudicatedRoster, PinnedRoundTrust, decode_roster
-from .wire import Envelope, ProtocolError, canonical, decode_record, hex_bytes, identifier, require, sign
+from .wire import Envelope, ProtocolError, canonical, decode_record, framed_hash, hex_bytes, identifier, require, sign
 from .worker import persist_once
 
 
 Clock = Callable[[], int]
 Sign = Callable[[bytes], bytes]
-Signer = Callable[[str, PinnedRoundTrust], Sign]
+RoundTrust = PinnedRoundTrust | SharedRoundTrust
+Signer = Callable[[str, RoundTrust], Sign]
 MAX_DOCUMENT = 512 * 1024
 
 
@@ -46,7 +48,7 @@ def read_document(path: Path) -> bytes:
     return data
 
 
-def external_signer(issuer: str, trust: PinnedRoundTrust) -> Sign:
+def external_signer(issuer: str, trust: RoundTrust) -> Sign:
     identifier(issuer)
     directory = Path(os.environ.get("MONA_SIGNER_DIR", ""))
     require(directory.is_absolute(), "MONA_SIGNER_DIR_MUST_BE_ABSOLUTE")
@@ -64,12 +66,17 @@ def external_signer(issuer: str, trust: PinnedRoundTrust) -> Sign:
 
 @dataclass(frozen=True, slots=True)
 class RoundPlan:
-    trust: PinnedRoundTrust
+    trust: RoundTrust
     input: Path
 
     @classmethod
-    def read(cls, directory: Path) -> RoundPlan:
+    def read(cls, directory: Path, shared_policy: SharedPolicy | None = None) -> RoundPlan:
         core = decode_record(ReleaseCore, read_document(directory / "core.json"))
+        signed = Envelope.from_bytes(read_document(directory / "intent.json")) if shared_policy is not None else None
+        if shared_policy is not None and signed is not None and signed.kind == "mona/shared-release-intent":
+            trust = SharedRoundTrust(core, shared_policy)
+            trust.intent(signed)
+            return cls(trust, directory)
         roster = decode_roster(read_document(directory / "roster.json"))
         raw = json.loads(read_document(directory / "keys.json"))
         require(type(raw) is dict, "INVALID_ROUND_KEYS")
@@ -96,11 +103,13 @@ def witness_round(endpoint: RoundClient, plan: RoundPlan, intent: Envelope, seat
     release = trust.intent(intent)
     seat = trust.roster.seat(seat_id)
     path = _state(state, intent.id)
+    delivery = (_state(path, framed_hash("delivery-endpoint", endpoint.endpoint))
+                if isinstance(trust, SharedRoundTrust) else path)
     if not core.frozen_at <= clock() < core.reveal_close or (path / "challenge-complete").exists():
         return
     witness = WitnessRound(trust, intent, seat_id, path / "opening.json", clock)
     if clock() < core.commit_close:
-        if (path / "committed").exists():
+        if (delivery / "committed").exists():
             return
 
         with TemporaryDirectory(dir=path, prefix="build-") as workspace:
@@ -117,16 +126,17 @@ def witness_round(endpoint: RoundClient, plan: RoundPlan, intent: Envelope, seat
 
             commitment = witness.commit(rebuild, signer(seat.participant, trust))
         endpoint.send(Channel.COMMIT, commitment)
-        persist_once(path / "committed", commitment.id.encode("ascii"))
+        persist_once(delivery / "committed", commitment.id.encode("ascii"))
     elif witness.spool.exists():
-        revealed = path / "revealed"
+        revealed = delivery / "revealed"
         if revealed.exists() and not isinstance(release, IncentiveIntent):
             return
         opening, evidence = witness.reveal()
         if not revealed.exists():
             endpoint.send(Channel.REVEAL, opening, evidence)
             persist_once(revealed, opening.id.encode("ascii"))
-        if not isinstance(release, IncentiveIntent) or (reference := endpoint.reference()) is None:
+        if (not isinstance(trust, PinnedRoundTrust) or not isinstance(release, IncentiveIntent)
+                or (reference := endpoint.reference()) is None):
             return
         provisional = trust.verify(reference, ReferenceResult, issuer=trust.roster.reference)
         require(provisional.intent_id == intent.id, "FOREIGN_REFERENCE")
@@ -138,8 +148,7 @@ def witness_round(endpoint: RoundClient, plan: RoundPlan, intent: Envelope, seat
         persist_once(path / "challenge-complete", reference.id.encode("ascii"))
 
 
-def validator_round(plan: RoundPlan, intent: Envelope, path: Path, *, port: int, clock: Clock,
-                    signer: Signer) -> Envelope:
+def _collect_round(plan: RoundPlan, intent: Envelope, path: Path, *, port: int, clock: Clock) -> RoundVerifier:
     trust, core = plan.trust, plan.trust.core
     trust.intent(intent)
     require(clock() >= core.frozen_at, "INTENT_NOT_OPEN")
@@ -151,7 +160,9 @@ def validator_round(plan: RoundPlan, intent: Envelope, path: Path, *, port: int,
             while clock() < core.reveal_close:
                 verifier.advance()
                 if clock() >= core.commit_close:
-                    channels = (Channel.CANDIDATE, Channel.REFERENCE)
+                    channels = (Channel.CANDIDATE,)
+                    if isinstance(trust, PinnedRoundTrust):
+                        channels += (Channel.REFERENCE,)
                     if isinstance(trust.roster, AdjudicatedRoster):
                         channels += (Channel.ARBITRATION,)
                     for channel in channels:
@@ -165,7 +176,36 @@ def validator_round(plan: RoundPlan, intent: Envelope, path: Path, *, port: int,
                         verifier.receive(channel, message, evidence)
                         delivered.add(channel)
                 server.handle_request()
-    return verifier.finalize(path / "report.json", signer(trust.roster.validator, trust))
+    return verifier
+
+
+def validator_round(plan: RoundPlan, intent: Envelope, path: Path, *, port: int, clock: Clock,
+                    signer: Signer) -> Envelope:
+    trust = plan.trust
+    if not isinstance(trust, PinnedRoundTrust):
+        raise ProtocolError("LEGACY_REPORT_NOT_ENABLED")
+    return _collect_round(plan, intent, path, port=port, clock=clock).finalize(
+        path / "report.json", signer(trust.roster.validator, trust))
+
+
+def shared_notary_round(plan: RoundPlan, intent: Envelope, path: Path, *, port: int, clock: Clock,
+                        signer: Signer, notary: str) -> Envelope:
+    trust = plan.trust
+    if not isinstance(trust, SharedRoundTrust):
+        raise ProtocolError("SHARED_PLAN_REQUIRED")
+    policy = trust.roster
+    require(notary in policy.notaries, "UNAUTHORIZED_NOTARY")
+    verifier = _collect_round(plan, intent, path, port=port, clock=clock)
+    snapshot = verifier.journal.snapshot()
+    transcript = canonical_transcript(policy, intent, snapshot)
+    attestation = attest_transcript(policy, transcript, snapshot, notary, signer(notary, trust), now=clock())
+    for name, payload in (("transcript.json", canonical(asdict(transcript))), ("attestation.json", attestation.to_bytes())):
+        target = path / name
+        try:
+            persist_once(target, payload)
+        except FileExistsError:
+            require(read_document(target) == payload, "NOTARY_TRANSCRIPT_CONFLICT")
+    return attestation
 
 
 def release_signal(report: QuorumReport) -> str:
@@ -203,7 +243,8 @@ def _archived_rounds(inbox: Path, state: Path, trust: PinnedRoundTrust, envelope
         if report.parent.name == envelope.id:
             continue
         plan = RoundPlan.read(inbox / report.parent.name)
-        if feed_key(plan.trust.core) != feed_key(intent.core) or plan.trust.core.frozen_at > intent.core.frozen_at:
+        if (not isinstance(plan.trust, PinnedRoundTrust) or feed_key(plan.trust.core) != feed_key(intent.core)
+                or plan.trust.core.frozen_at > intent.core.frozen_at):
             continue
         signed = plan.envelope("intent")
         previous = plan.trust.intent(signed)
@@ -232,6 +273,8 @@ def _chain_loop(inbox: Path, state: Path, stop: Event) -> None:
                 return
             try:
                 plan = RoundPlan.read(inbox / path.name)
+                if not isinstance(plan.trust, PinnedRoundTrust):
+                    continue
                 enrollment = decode_record(ChainEnrollment, read_document(plan.input / "chain.json"))
                 intent = plan.envelope("intent")
                 report = Envelope.from_bytes(read_document(path / "report.json"))
@@ -266,7 +309,8 @@ def _chain_loop(inbox: Path, state: Path, stop: Event) -> None:
 
 def witness_main(argv: list[str] | None = None) -> int:
     parser = ArgumentParser(prog="mona-witness")
-    parser.add_argument("--endpoint", required=True)
+    parser.add_argument("--endpoint", action="append", required=True)
+    parser.add_argument("--shared-policy", type=Path)
     parser.add_argument("--seat", required=True)
     parser.add_argument("--inbox", type=Path, required=True)
     parser.add_argument("--state", type=Path, required=True)
@@ -275,7 +319,10 @@ def witness_main(argv: list[str] | None = None) -> int:
     try:
         identifier(args.seat)
         require(0 < args.build_timeout <= 90, "INVALID_BUILD_TIMEOUT")
-        client = RoundClient(args.endpoint)
+        require(1 <= len(args.endpoint) <= 4 and len(set(args.endpoint)) == len(args.endpoint), "INVALID_ROUND_ENDPOINTS")
+        policy = decode_record(SharedPolicy, read_document(args.shared_policy)) if args.shared_policy else None
+        require(policy is not None or len(args.endpoint) == 1, "SHARED_POLICY_REQUIRED")
+        clients = tuple(RoundClient(endpoint) for endpoint in args.endpoint)
         lock = _exclusive(args.state)
         try:
             failures = 0
@@ -283,10 +330,16 @@ def witness_main(argv: list[str] | None = None) -> int:
             while True:
                 delay = 0.25
                 try:
-                    intent = client.intent()
-                    plan = RoundPlan.read(args.inbox / intent.id)
-                    witness_round(client, plan, intent, args.seat, args.state, clock=epoch_seconds,
-                                  signer=external_signer, build_timeout=args.build_timeout)
+                    for client in clients:
+                        try:
+                            intent = client.intent()
+                            plan = RoundPlan.read(args.inbox / intent.id, policy)
+                            witness_round(client, plan, intent, args.seat, args.state, clock=epoch_seconds,
+                                          signer=external_signer, build_timeout=args.build_timeout)
+                        except (TransportUnavailable, FileNotFoundError, ProtocolError):
+                            if len(clients) == 1:
+                                raise
+                            continue
                 except (TransportUnavailable, FileNotFoundError):
                     failures = min(failures + 1, 4)
                     delay = 0.25 * (2 ** failures)
@@ -314,10 +367,15 @@ def validator_main(argv: list[str] | None = None) -> int:
     parser.add_argument("--state", type=Path, required=True)
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--submit-testnet", action="store_true")
+    parser.add_argument("--shared-policy", type=Path)
+    parser.add_argument("--notary")
     args = parser.parse_args(argv)
     try:
         require(0 < args.port <= 65535, "INVALID_ROUND_PORT")
         require(args.inbox.is_dir(), "ROUND_INBOX_MISSING")
+        policy = decode_record(SharedPolicy, read_document(args.shared_policy)) if args.shared_policy else None
+        require((policy is None and args.notary is None) or (policy is not None and args.notary in policy.notaries),
+                "UNAUTHORIZED_NOTARY")
         lock = _exclusive(args.state)
         stop = Event()
         worker = Thread(target=_chain_loop, args=(args.inbox, args.state, stop)) if args.submit_testnet else None
@@ -332,7 +390,7 @@ def validator_main(argv: list[str] | None = None) -> int:
                     path = _state(args.state, item.name)
                     if (path / "completed").exists():
                         continue
-                    plan = RoundPlan.read(item)
+                    plan = RoundPlan.read(item, policy)
                     pending.append((plan.trust.core.frozen_at, item.name, plan, path))
                 for start, intent_id, plan, path in sorted(pending):
                     if start > epoch_seconds():
@@ -340,17 +398,24 @@ def validator_main(argv: list[str] | None = None) -> int:
                     intent = plan.envelope("intent")
                     require(intent.id == intent_id, "ROUND_DIRECTORY_ID_MISMATCH")
                     try:
-                        report = validator_round(plan, intent, path, port=args.port, clock=epoch_seconds,
-                                                 signer=external_signer)
+                        if isinstance(plan.trust, SharedRoundTrust):
+                            report = shared_notary_round(plan, intent, path, port=args.port, clock=epoch_seconds,
+                                                         signer=external_signer, notary=args.notary)
+                        else:
+                            report = validator_round(plan, intent, path, port=args.port, clock=epoch_seconds,
+                                                     signer=external_signer)
                     except ProtocolError as error:
                         result = {"intent_id": intent_id, "signal": "UNKNOWN_EVIDENCE", "reason": str(error)}
                     except (OSError, sqlite3.OperationalError) as error:
                         _emit("validator_deferred", intent_id=intent_id, reason=type(error).__name__)
                         continue
                     else:
-                        verified = verify_report(plan.trust, intent, report)
-                        result = {"intent_id": intent_id, "report_id": report.id, "signal": release_signal(verified),
-                                  "reason": verified.reason, "groups": verified.quorum_count}
+                        if isinstance(plan.trust, SharedRoundTrust):
+                            result = {"intent_id": intent_id, "signal": "ATTESTED_TRANSCRIPT", "attestation_id": report.id}
+                        else:
+                            verified = verify_report(plan.trust, intent, report)
+                            result = {"intent_id": intent_id, "report_id": report.id, "signal": release_signal(verified),
+                                      "reason": verified.reason, "groups": verified.quorum_count}
                     persist_once(path / "completed", canonical(result))
                     _emit("round_completed", **result)
                 time.sleep(0.25)

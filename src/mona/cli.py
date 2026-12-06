@@ -6,6 +6,7 @@ from dataclasses import asdict, replace
 import json
 import os
 from pathlib import Path
+from secrets import token_hex
 import sqlite3
 import stat
 import sys
@@ -15,14 +16,22 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from mona_subnet.authorization import endorse_report, issue_report, sign_weight_approval, verify_journal
 from mona_subnet.build_runner import BuildSpec
+from mona_subnet.capacity import CapacityPlan, CapacityProof, settle_capacity
 from mona_subnet.journal import replay_snapshot
-from mona_subnet.neuron_chain import GENESIS, validator_wallet
+from mona_subnet.neuron_chain import GENESIS, TESTNET, run_capacity_submission, validator_wallet
+from mona_subnet.neurons import _exclusive
+from mona_subnet.protocol import CandidateOpening, ReleaseCore, candidate_commitment
 from mona_subnet.scoring import verify_report
 from mona_subnet.verdict import Outcome
-from mona_subnet.chain import WeightProposal, observe_report_weights, propose_weights
+from mona_subnet.chain import (CapacityMiner, SubstrateReader, WeightProposal, observe_capacity_weights,
+                               observe_report_weights, propose_capacity_weights, propose_weights)
 from mona_subnet.experiment import Study, compare
 from mona_subnet.incentives import ArchivedRound
-from mona_subnet.shared_receipts import SharedPolicy, SharedReceipt, SharedTranscript, attest_transcript, verify_receipt
+from mona_subnet.shared_receipts import (KeyPin, SharedIntent, SharedPolicy, SharedReceipt, SharedTranscript, attest_transcript,
+                                        canonical_transcript, verify_receipt)
+from mona_subnet.shared_status import CertifiedStatus, StatusCheckpoint, extend_status, status_lineage
+from mona_subnet.shared_study import DESIGN, DESIGN_ID, compare_shared
+from mona_subnet.worker import persist_once
 from mona_subnet.simulation import simulate
 from mona_subnet.wire import Envelope, ProtocolError, canonical, decode_record, hex_bytes, require, sign
 
@@ -32,6 +41,8 @@ from .doctor import diagnose
 from .models import InstallPlan
 from .recall import Match, recall, snapshot
 from .revocations import RevocationBundle
+from .shared_gate import merge_recall_status
+from .state import State
 from .wheels import inspect_plan, wheel_paths, wheel_sha256
 
 
@@ -76,6 +87,12 @@ def _parser() -> ArgumentParser:
             command.add_argument("--issue-at", type=int, help="issue a report from a closed journal at this evaluation time")
     study = commands.add_parser("compare")
     study.add_argument("--study", type=Path, required=True)
+    paired = commands.add_parser("compare-shared", help="replay the preregistered three-arm study")
+    mode = paired.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--describe", action="store_true")
+    mode.add_argument("--trials", type=Path)
+    paired.add_argument("--observers", type=Path)
+    paired.add_argument("--artifacts", type=Path)
     simulator = commands.add_parser("simulate")
     simulator.add_argument("--seed", type=int, default=677)
     simulator.add_argument("--rounds", type=int, default=500)
@@ -83,6 +100,13 @@ def _parser() -> ArgumentParser:
     receipt = commands.add_parser("receipt", help="prepare or verify a shared build receipt without deploying")
     receipt.add_argument("--policy", type=Path, required=True)
     receipt_actions = receipt.add_subparsers(dest="action", required=True)
+    seal = receipt_actions.add_parser("seal", help="publish a signed intent and hold its opening until after commit close")
+    seal.add_argument("--core", type=Path, required=True)
+    seal.add_argument("--wheel", type=Path, required=True)
+    seal.add_argument("--opening-state", type=Path, required=True)
+    seal.add_argument("--key", type=Path, required=True)
+    opening = receipt_actions.add_parser("open", help="release the previously sealed candidate in the reveal window")
+    opening.add_argument("--opening-state", type=Path, required=True)
     for name in ("prepare", "attest"):
         journal = receipt_actions.add_parser(name)
         journal.add_argument("--intent", type=Path, required=True)
@@ -98,6 +122,27 @@ def _parser() -> ArgumentParser:
     verification.add_argument("--receipt", type=Path, required=True)
     verification.add_argument("--build-key", required=True)
     verification.add_argument("--wheel", type=Path, required=True)
+    status_attestation = receipt_actions.add_parser("status-attest")
+    status_attestation.add_argument("--checkpoint", type=Path, required=True)
+    status_attestation.add_argument("--history", type=Path)
+    status_attestation.add_argument("--state", type=Path, required=True)
+    status_attestation.add_argument("--issuer", required=True)
+    status_attestation.add_argument("--key", type=Path, required=True)
+    status_assembly = receipt_actions.add_parser("status-assemble")
+    status_assembly.add_argument("--history", type=Path)
+    status_assembly.add_argument("--declaration", type=Path, action="append", required=True)
+    capacity = commands.add_parser("capacity", help="replay an approved capacity plan without paying or broadcasting")
+    capacity.add_argument("--policy", type=Path, required=True)
+    capacity.add_argument("--plan", type=Path, required=True)
+    capacity.add_argument("--plan-id", required=True)
+    capacity.add_argument("--proofs", type=Path, required=True)
+    capacity.add_argument("--proofs-id", required=True)
+    capacity.add_argument("--epoch", type=int, required=True)
+    capacity.add_argument("--validator", help="validator hotkey for a read-only testnet weights proposal")
+    capacity.add_argument("--miners", type=Path, help="canonical group/hotkey enrollment for testnet weights")
+    capacity.add_argument("--proposal", type=Path, help="verify a previously prepared capacity weight row")
+    capacity.add_argument("--block", help="finalized weight application block (requires --proposal)")
+    capacity.add_argument("--submit-state", type=Path, help="opt in to testnet submission or reconcile an existing attempt")
     launcher = commands.add_parser("launch")
     launcher.add_argument("--root", type=Path, required=True)
     return parser
@@ -121,11 +166,34 @@ def _print(value: object) -> None:
 def _shared_receipt(args) -> int:
     policy = decode_record(SharedPolicy, bounded_read(args.policy))
     now = int(time.time())
+    if args.action in ("seal", "open"):
+        return _publish_shared(args, policy, now)
+    if args.action in ("status-attest", "status-assemble"):
+        history = (decode_record(tuple[CertifiedStatus, ...], bounded_read(args.history)) if args.history else ())
+        known = status_lineage(policy, history, now=now)
+        if args.action == "status-attest":
+            require(args.issuer in policy.notaries, "UNAUTHORIZED_NOTARY")
+            checkpoint = decode_record(StatusCheckpoint, bounded_read(args.checkpoint))
+            extend_status(policy, known[-1] if known else None, checkpoint, now=now)
+            require(now < checkpoint.expires_at and len(known) < 256, "SHARED_STATUS_STALE_OR_FULL")
+            attestation = sign(checkpoint, args.issuer, _signing_key(args.key).sign)
+            policy.verify(attestation, StatusCheckpoint, args.issuer)
+            State(args.state).floor_status(f"signer:{args.issuer}:{policy.id}",
+                                           (*[item.id for item in known], checkpoint.id), persist=True)
+            sys.stdout.buffer.write(attestation.to_bytes())
+        else:
+            require(3 <= len(args.declaration) <= 4, "STATUS_NOTARY_QUORUM_REQUIRED")
+            declarations = (Envelope.from_bytes(bounded_read(path)) for path in args.declaration)
+            merged = (*history, CertifiedStatus(tuple(sorted(declarations, key=lambda item: item.issuer))))
+            head = status_lineage(policy, merged, now=now)[-1]
+            require(now < head.expires_at, "SHARED_STATUS_STALE")
+            sys.stdout.buffer.write(canonical(tuple(asdict(item) for item in merged)))
+        return 0
     if args.action in ("prepare", "attest"):
         envelope = Envelope.from_bytes(bounded_read(args.intent))
         intent = policy.intent(envelope)
         snapshot = replay_snapshot(args.journal, envelope, policy, intent.core.reveal_close)
-        transcript = SharedTranscript.from_snapshot(envelope, snapshot)
+        transcript = canonical_transcript(policy, envelope, snapshot)
         if args.action == "prepare":
             sys.stdout.buffer.write(canonical(asdict(transcript)))
         else:
@@ -150,6 +218,45 @@ def _shared_receipt(args) -> int:
             evaluation = replace(evaluation, status="MISMATCH", reason="STAGED_DIGEST_MISMATCH")
     _print(asdict(evaluation))
     return {"MATCH": 0, "MISMATCH": 10, "UNKNOWN": 11}[evaluation.status]
+
+
+def _publish_shared(args, policy: SharedPolicy, now: int) -> int:
+    generated = None
+    if args.action == "seal":
+        core = decode_record(ReleaseCore, bounded_read(args.core))
+        require(now < core.commit_close, "COMMIT_CLOSED")
+        require(args.wheel.name == core.target.filename, "STAGED_FILENAME_MISMATCH")
+        artifact = wheel_sha256(args.wheel)
+        try:
+            raw = bounded_read(args.opening_state)
+        except FileNotFoundError:
+            signer = _signing_key(args.key).sign
+            nonce = token_hex(32)
+            intent = sign(SharedIntent(core, candidate_commitment(core, artifact, nonce)), policy.publisher, signer)
+            opening = sign(CandidateOpening(intent.id, artifact, nonce), policy.publisher, signer)
+            generated = raw = canonical((asdict(intent), asdict(opening)))
+    else:
+        raw = bounded_read(args.opening_state)
+    pair = decode_record(tuple[Envelope, ...], raw)
+    require(len(pair) == 2, "INVALID_PUBLISHER_OPENING_STATE")
+    intent, opening = pair
+    release = policy.intent(intent)
+    body = policy.verify(opening, CandidateOpening, policy.publisher)
+    require(body.intent_id == intent.id
+            and candidate_commitment(release.core, body.artifact_digest, body.nonce) == release.candidate_commitment,
+            "INVALID_PUBLISHER_OPENING_STATE")
+    if args.action == "seal":
+        require(release.core == core and body.artifact_digest == artifact, "PUBLISHER_ALREADY_SEALED_DIFFERENT_CANDIDATE")
+        if generated is not None:
+            try:
+                persist_once(args.opening_state, generated)
+            except FileExistsError:
+                return _publish_shared(args, policy, now)
+        sys.stdout.buffer.write(intent.to_bytes())
+    else:
+        require(release.core.commit_close <= now < release.core.reveal_close, "REVEAL_NOT_OPEN")
+        sys.stdout.buffer.write(opening.to_bytes())
+    return 0
 
 
 def _endorse(profile: Profile, args) -> bytes:
@@ -233,6 +340,11 @@ def _recall(profile: Profile, directory: Path, *, notify: bool, csv_output: bool
     now = int(time.time())
     scope = profile.data["id"]
     revocations = state.revocations(scope)
+    if "shared_release" in profile.data:
+        try:
+            revocations = merge_recall_status(revocations, profile.shared_status(now, persist=notify))
+        except (ProtocolError, OSError):
+            revocations = replace(revocations, expires_at=0)
     findings = tuple(Match(item.deployment, "UNKNOWN", reason="INVALID_INVENTORY_ENVELOPE")
                      if item.deployment in invalid else item for item in recall(
                          scope, revocations, roster, inventories, now=now, max_age=profile.data.get("inventory_max_age", 3600)))
@@ -259,6 +371,15 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "compare":
             _print(compare(decode_record(Study, bounded_read(args.study))))
             return 0
+        if args.command == "compare-shared":
+            if args.describe:
+                _print({"design_id": DESIGN_ID, **DESIGN})
+            else:
+                require(args.observers is not None and args.artifacts is not None, "MISSING_STUDY_OBSERVERS_OR_ARTIFACTS")
+                observers = decode_record(tuple[KeyPin, ...], bounded_read(args.observers))
+                trials = decode_record(tuple[Envelope, ...], bounded_read(args.trials))
+                _print(compare_shared(observers, trials, args.artifacts))
+            return 0
         if args.command == "simulate":
             _print(simulate(args.seed, args.rounds, args.false_allow_bonus))
             return 0
@@ -266,6 +387,42 @@ def main(argv: list[str] | None = None) -> int:
             return _preflight(args)
         if args.command == "receipt":
             return _shared_receipt(args)
+        if args.command == "capacity":
+            policy = decode_record(SharedPolicy, bounded_read(args.policy))
+            ledger = decode_record(CapacityPlan, bounded_read(args.plan))
+            proofs = decode_record(tuple[CapacityProof, ...], bounded_read(args.proofs))
+            now = int(time.time())
+            result = settle_capacity(policy, ledger, proofs, expected_plan_id=args.plan_id,
+                                     expected_proofs_id=args.proofs_id, epoch=args.epoch, now=now)
+            require(bool(args.proposal) == bool(args.block), "CAPACITY_OBSERVATION_REQUIRES_BLOCK_AND_PROPOSAL")
+            require(not (args.proposal and args.submit_state), "CAPACITY_SUBMISSION_CONFLICTS_WITH_OBSERVATION")
+            if args.validator or args.miners or args.proposal or args.submit_state:
+                require(bool(args.validator and args.miners) and policy.subnet.genesis == GENESIS,
+                        "CAPACITY_TESTNET_ENROLLMENT_REQUIRED")
+                miners = decode_record(tuple[CapacityMiner, ...], bounded_read(args.miners))
+                reader = SubstrateReader(TESTNET)
+                try:
+                    if args.submit_state:
+                        lock = _exclusive(args.submit_state)
+                        try:
+                            status = run_capacity_submission(reader, policy.subnet, result, args.validator, miners,
+                                                             args.submit_state, lambda: int(time.time()))
+                        finally:
+                            os.close(lock)
+                        _print({"status": status, "capacity_receipt_id": result.id})
+                    elif args.proposal:
+                        proposal = decode_record(WeightProposal, bounded_read(args.proposal))
+                        _print(asdict(observe_capacity_weights(reader, proposal, policy.subnet, result, args.validator,
+                                                              miners, now=now, max_age=180, block=args.block)))
+                    else:
+                        proposal = propose_capacity_weights(reader, policy.subnet, result, args.validator, miners,
+                                                            now=now, max_age=180)
+                        sys.stdout.buffer.write(canonical(asdict(proposal)))
+                finally:
+                    reader.close()
+            else:
+                _print(asdict(result))
+            return 0
         profile = Profile.read(args.profile)
         if args.command == "endorse":
             sys.stdout.buffer.write(_endorse(profile, args))

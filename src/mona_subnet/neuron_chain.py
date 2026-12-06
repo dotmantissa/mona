@@ -8,9 +8,11 @@ import json
 import os
 from pathlib import Path
 
-from .chain import WeightProposal, finalized_subnet, observe_report_weights, propose_weights
+from .capacity import CapacityReceipt
+from .chain import (CapacityMiner, WeightProposal, finalized_subnet, observe_capacity_weights,
+                    observe_report_weights, propose_capacity_weights, propose_weights)
 from .incentives import ArchivedRound
-from .protocol import IncentiveIntent
+from .protocol import IncentiveIntent, SubnetInstance
 from .scoring import verify_report
 from .wire import Envelope, canonical, decode_record, hex_bytes, identifier, require
 from .worker import persist_once
@@ -142,6 +144,16 @@ def begin_submission(reader, trust, intent: Envelope, report: Envelope, enrollme
         history = decode_record(tuple[ArchivedRound, ...], archive.read_bytes())
     proposal = propose_weights(reader, trust, intent, report, enrollment.validator, dict(enrollment.seats),
                                now=clock(), max_age=MAX_HEAD_AGE, history=history)
+    reveal_version = _submission_version(reader, proposal)
+    if reveal_version is None:
+        return "WAITING_FOR_NEXT_EPOCH_OR_RATE_LIMIT"
+    if trust.intent(intent).wire_type == IncentiveIntent.wire_type and not archive.exists():
+        persist_once(archive, canonical([asdict(entry) for entry in history]))
+    asyncio.run(asyncio.wait_for(_submit(proposal, state / "submission.json", reveal_version, clock), 75))
+    return "SUBMITTED_AWAITING_FINALIZED_EVIDENCE"
+
+
+def _submission_version(reader, proposal: WeightProposal) -> int | None:
     block, netuid = proposal.observed_block, proposal.subnet.netuid
     def read(name, *keys):
         return reader.value("SubtensorModule", name, keys, block)
@@ -155,15 +167,45 @@ def begin_submission(reader, trust, intent: Envelope, report: Envelope, enrollme
             "CHAIN_RATE_OR_EPOCH_UNAVAILABLE")
     previous = updates[proposal.validator_uid]
     if previous and (proposal.observed_height - previous < rate or previous >= epoch):
-        return "WAITING_FOR_NEXT_EPOCH_OR_RATE_LIMIT"
+        return None
     reveal_version = read("CommitRevealWeightsVersion") if proposal.commit_reveal else 0
     if proposal.commit_reveal:
         require(reveal_version == 4, "UNSUPPORTED_COMMIT_REVEAL_VERSION")
         tempo, delay = read("Tempo", netuid), read("RevealPeriodEpochs", netuid)
         require(type(tempo) is int and tempo > 0 and type(delay) is int and delay > 0, "CHAIN_REVEAL_SCHEDULE_UNAVAILABLE")
-    if trust.intent(intent).wire_type == IncentiveIntent.wire_type and not archive.exists():
-        persist_once(archive, canonical([asdict(entry) for entry in history]))
-    asyncio.run(asyncio.wait_for(_submit(proposal, state / "submission.json", reveal_version, clock), 75))
+    return reveal_version
+
+
+def run_capacity_submission(reader, subnet: SubnetInstance, receipt: CapacityReceipt, validator: str,
+                            miners: tuple[CapacityMiner, ...], state: Path, clock) -> str:
+    require(subnet.genesis == GENESIS and subnet.netuid == 677, "MONA_TESTNET_ONLY")
+    path = state / "submission.json"
+    if path.exists():
+        record = decode_record(Submission, path.read_bytes())
+        proposal = record.proposal
+        require((proposal.subnet, proposal.validator_hotkey, proposal.intent_id, proposal.report_id)
+                == (subnet, validator, receipt.plan_id, receipt.id), "FOREIGN_WEIGHT_SUBMISSION")
+
+        def observe(block):
+            return observe_capacity_weights(reader, proposal, subnet, receipt, validator, miners,
+                                            now=clock(), max_age=MAX_HEAD_AGE, block=block)
+
+        return _scan_submission(reader, record, state, clock, observe)
+    if not any(group.score > 0 for group in receipt.groups):
+        return "NO_ELIGIBLE_WEIGHTS"
+    proposal = propose_capacity_weights(reader, subnet, receipt, validator, miners, now=clock(), max_age=MAX_HEAD_AGE)
+    permits = reader.value("SubtensorModule", "ValidatorPermit", (subnet.netuid,), proposal.observed_block)
+    require(isinstance(permits, (list, tuple)) and sum(item is True for item in permits) >= 3,
+            "INSUFFICIENT_VALIDATOR_PERMITS")
+    for miner in miners:
+        uid = reader.value("SubtensorModule", "Uids", (subnet.netuid, miner.hotkey), proposal.observed_block)
+        require(type(uid) is int and 0 <= uid < len(permits) and permits[uid] is False
+                and reader.value("SubtensorModule", "Keys", (subnet.netuid, uid), proposal.observed_block) == miner.hotkey,
+                "CAPACITY_WITNESS_NOT_ENROLLED")
+    version = _submission_version(reader, proposal)
+    if version is None:
+        return "WAITING_FOR_NEXT_EPOCH_OR_RATE_LIMIT"
+    asyncio.run(asyncio.wait_for(_submit(proposal, path, version, clock), 75))
     return "SUBMITTED_AWAITING_FINALIZED_EVIDENCE"
 
 
@@ -179,6 +221,21 @@ def reconcile_submission(reader, trust, intent: Envelope, report: Envelope, enro
             == (trust.core.subnet, enrollment.validator, intent.id, report.id), "FOREIGN_WEIGHT_SUBMISSION")
     history = (decode_record(tuple[ArchivedRound, ...], (state / "history.json").read_bytes())
                if trust.intent(intent).wire_type == IncentiveIntent.wire_type else ())
+
+    def observe(block):
+        return observe_report_weights(reader, proposal, trust, intent, report, enrollment.validator,
+                                      dict(enrollment.seats), now=clock(), max_age=MAX_HEAD_AGE, block=block,
+                                      history=history)
+
+    return _scan_submission(reader, record, state, clock, observe)
+
+
+def _scan_submission(reader, record: Submission, state: Path, clock, observe) -> str:
+    if (state / "application.json").exists():
+        return "APPLIED"
+    if (state / "rejected.json").exists():
+        return "REJECTED_ON_CHAIN"
+    proposal = record.proposal
     head = finalized_subnet(reader, proposal.subnet, clock(), MAX_HEAD_AGE)
     inclusion = state / "inclusion.json"
     cursor = state / "scan-height"
@@ -203,7 +260,7 @@ def reconcile_submission(reader, trust, intent: Envelope, report: Envelope, enro
                     return "REJECTED_ON_CHAIN"
                 if proposal.commit_reveal:
                     require(any(event.pallet == "SubtensorModule" and event.name == "TimelockedWeightsCommitted"
-                                and event.extrinsic == index and event.attributes == (enrollment.validator,
+                                and event.extrinsic == index and event.attributes == (proposal.validator_hotkey,
                                     proposal.subnet.netuid, f"0x{record.ciphertext}", record.reveal_round)
                                 for event in events), "COMMIT_EVENT_MISMATCH")
                 persist_once(inclusion, canonical(details))
@@ -218,9 +275,7 @@ def reconcile_submission(reader, trust, intent: Envelope, report: Envelope, enro
                 require(height == included["height"] and any(event.pallet == "SubtensorModule"
                         and event.name == "WeightsSet" and event.extrinsic == included["index"] for event in events),
                         "WEIGHT_APPLICATION_NOT_ATTRIBUTABLE")
-            observed = observe_report_weights(reader, proposal, trust, intent, report, enrollment.validator,
-                                              dict(enrollment.seats), now=clock(), max_age=MAX_HEAD_AGE, block=block,
-                                              history=history)
+            observed = observe(block)
             persist_once(state / "application.json", canonical({"application": asdict(observed), "inclusion": included}))
             return "APPLIED"
         temporary = cursor.with_suffix(".next")

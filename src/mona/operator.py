@@ -31,6 +31,7 @@ class Operator:
     evidence: Callable[[], Evidence]
     feed: Callable[[], Envelope | None]
     clock: Callable[[], int]
+    shared_check: Callable[[InstallPlan, Decision, int, bool], Decision] | None = None
 
     def refresh(self, *, persist: bool) -> RevocationState:
         current = self.state.revocations(self.gate.profile)
@@ -62,6 +63,12 @@ class Operator:
             self.state.floor_policy(self.gate.profile, policy.version, evidence.policy.id, persist=persist)
         except ProtocolError as error:
             decision = replace(decision, outcome=Outcome.HOLD, reason=str(error), expires_at=None)
+        if decision.outcome is Outcome.ALLOW and self.shared_check is not None:
+            try:
+                decision = self.shared_check(plan, decision, self.clock(), persist)
+            except (ProtocolError, OSError) as error:
+                reason = str(error) if isinstance(error, ProtocolError) else "SHARED_EVIDENCE_UNAVAILABLE"
+                decision = replace(decision, outcome=Outcome.UNKNOWN, reason=reason, expires_at=None)
         if decision.outcome is Outcome.ALLOW and self.clock() >= decision.expires_at:
             decision = replace(decision, outcome=Outcome.UNKNOWN, reason="DECISION_EXPIRED_DURING_CHECK", expires_at=None)
         return decision, evidence
@@ -85,9 +92,10 @@ class Operator:
         return decision
 
     def upgrade(self, plan: InstallPlan, source: Path, *, health_wait: float = 15) -> Upgrade:
-        preliminary = self.check(plan, source)
-        if preliminary.outcome is not Outcome.ALLOW:
-            return Upgrade(preliminary)
+        if self.shared_check is None:
+            preliminary = self.check(plan, source)
+            if preliminary.outcome is not Outcome.ALLOW:
+                return Upgrade(preliminary)
         root = Path(self.deployment.root)
         with serialize(root):
             self.state.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)

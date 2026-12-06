@@ -7,13 +7,15 @@ from pathlib import Path
 from .journal import Channel, Receipt, RoundJournal
 from .protocol import BuildEvidence, CandidateOpening, ReferenceChallenge, ReferenceResult, WitnessCommit, WitnessReveal
 from .scoring import score, verify_report
+from .shared_receipts import SharedRoundTrust
 from .trust import AdjudicatedRoster, PinnedRoundTrust
 from .wire import Envelope, ProtocolError, require, sign
 from .worker import commit_build, persist_once, resume_commit, reveal_build
 
 
 class RoundVerifier:
-    def __init__(self, trust: PinnedRoundTrust, intent: Envelope, journal: RoundJournal, clock: Callable[[], int]) -> None:
+    def __init__(self, trust: PinnedRoundTrust | SharedRoundTrust, intent: Envelope, journal: RoundJournal,
+                 clock: Callable[[], int]) -> None:
         trust.intent(intent)
         self.trust = trust
         self.intent = intent
@@ -28,6 +30,8 @@ class RoundVerifier:
         return None
 
     def receive(self, channel: Channel, message: Envelope, evidence: Envelope | None = None) -> Receipt:
+        if isinstance(self.trust, SharedRoundTrust):
+            require(channel in (Channel.COMMIT, Channel.REVEAL, Channel.CANDIDATE), "UNSUPPORTED_SHARED_CHANNEL")
         if channel is Channel.COMMIT:
             data = self.trust.verify(message, WitnessCommit)
             require(message.issuer == self.trust.roster.seat(data.seat_id).participant, "WRONG_PARTICIPANT")
@@ -39,6 +43,8 @@ class RoundVerifier:
         elif channel is Channel.CANDIDATE:
             data = self.trust.verify(message, CandidateOpening, issuer=self.trust.core.publisher)
         elif channel is Channel.REFERENCE:
+            if not isinstance(self.trust, PinnedRoundTrust):
+                raise ProtocolError("REFERENCE_NOT_ENABLED")
             data = self.trust.verify(message, ReferenceResult, issuer=self.trust.roster.reference)
             self._verify_evidence(evidence, data.evidence_id, self.trust.roster.reference_workflow)
         elif channel is Channel.CHALLENGE:
@@ -53,7 +59,8 @@ class RoundVerifier:
         else:
             raise ProtocolError("UNKNOWN_CHANNEL")
         require(data.intent_id == self.intent.id, "FOREIGN_INTENT")
-        receipt = self.journal.submit(channel, message, evidence)
+        receipt = self.journal.submit(channel, message, evidence,
+                                      limit_per_issuer=2 if isinstance(self.trust, SharedRoundTrust) else None)
         if channel is Channel.REFERENCE:
             self._reference = message
         return receipt
@@ -68,6 +75,8 @@ class RoundVerifier:
             self.journal.freeze_commits()
 
     def finalize(self, destination: Path, signer: Callable[[bytes], bytes]) -> Envelope:
+        if not isinstance(self.trust, PinnedRoundTrust):
+            raise ProtocolError("LEGACY_REPORT_NOT_ENABLED")
         snapshot = self.journal.snapshot()
         validator = self.trust.roster.validator
         try:
@@ -87,7 +96,7 @@ class RoundVerifier:
 
 @dataclass(frozen=True, slots=True)
 class WitnessRound:
-    trust: PinnedRoundTrust
+    trust: PinnedRoundTrust | SharedRoundTrust
     intent: Envelope
     seat: str
     spool: Path

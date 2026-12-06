@@ -11,9 +11,9 @@ import sys
 from tempfile import TemporaryDirectory
 import time
 
-from mona_subnet.chain import ChainUnavailable, SubstrateReader, WeightProposal, finalized_subnet
+from mona_subnet.chain import ChainUnavailable, SubstrateReader, WeightProposal, _subnet_at, finalized_subnet
 from mona_subnet.neuron_chain import Submission
-from mona_subnet.wire import ProtocolError, canonical, decode_record, framed_hash, require
+from mona_subnet.wire import ProtocolError, canonical, decode_record, digest, framed_hash, require
 
 
 ENDPOINT = "wss://test.finney.opentensor.ai:443"
@@ -59,6 +59,69 @@ def preflight(reader, subnet, *, now):
     return {"netuid": NETUID, "block": head.block, "height": head.height, "observed_at": head.observed_at,
             "runtime_spec_version": runtime, "permitted_uids": permitted_uids, "nonvalidator_uids": witness_slots,
             "settings": settings, "blockers": blockers, "topology_and_settings_present": not blockers,
+            "acceptance_verified": False}
+
+
+def epoch_snapshot(reader, subnet, block, *, now):
+    require(subnet.genesis == GENESIS and subnet.netuid == NETUID, "WRONG_TESTNET_SUBNET")
+    block = block.removeprefix("0x")
+    digest(block)
+    latest = finalized_subnet(reader, subnet, now, 180)
+    height = reader.block_number(block)
+    require(height <= latest.height and reader.block_hash(height) == block, "EPOCH_SNAPSHOT_NOT_FINALIZED")
+    head = _subnet_at(reader, subnet, block)
+
+    def storage(name, *keys):
+        return reader.value("SubtensorModule", name, (NETUID, *keys), head.block)
+
+    require(storage("LastEpochBlock") == height, "NOT_A_FINALIZED_EPOCH_BOUNDARY")
+    count = storage("SubnetworkN")
+    require(type(count) is int and 0 < count <= 64, "EPOCH_SNAPSHOT_UID_BOUND_EXCEEDED")
+    names = ("ValidatorPermit", "Active", "StakeWeight", "Consensus", "Incentive", "ValidatorTrust", "LastUpdate")
+    vectors = {name: storage(name) for name in names}
+    require(all(type(value) is list and len(value) == count for value in vectors.values()), "INCOMPLETE_EPOCH_VECTORS")
+    hotkeys = [storage("Keys", uid) for uid in range(count)]
+    require(all(type(key) is str and key for key in hotkeys) and len(set(hotkeys)) == count, "INVALID_EPOCH_HOTKEY_MAPPING")
+    rows = {uid: storage("Weights", uid) for uid, permit in enumerate(vectors["ValidatorPermit"]) if permit is True}
+    runtime = reader.rpc.rpc_request("state_getRuntimeVersion", [f"0x{head.block}"])["result"]["specVersion"]
+    return {"netuid": NETUID, "block": head.block, "height": height, "runtime_spec_version": runtime,
+            "observed_at": head.observed_at, "hotkeys": hotkeys, "vectors": vectors, "validator_weight_rows": rows,
+            "kappa": reader.rpc.query("SubtensorModule", "Kappa", [NETUID], block_hash=f"0x{head.block}").value,
+            "source": "FINALIZED_CHAIN_EPOCH", "acceptance_verified": False}
+
+
+def contrast_epochs(baseline, deviation, deviator, miner):
+    common = ("netuid", "runtime_spec_version", "hotkeys", "kappa")
+    require(all(baseline[name] == deviation[name] for name in common)
+            and baseline["height"] < deviation["height"], "EPOCH_CONTROLS_DIFFER")
+    first, second = baseline["vectors"], deviation["vectors"]
+    require(all(first[name] == second[name] for name in ("ValidatorPermit", "Active", "StakeWeight")),
+            "VALIDATOR_STAKE_OR_ELIGIBILITY_CHANGED")
+    permitted = [uid for uid, enabled in enumerate(first["ValidatorPermit"]) if enabled]
+    require(len(permitted) == 3 and deviator in permitted and miner not in permitted
+            and type(miner) is int and 0 <= miner < len(first["Active"])
+            and all(first["Active"][uid] and first["StakeWeight"][uid] > 0 for uid in permitted),
+            "DEVIATION_EXPERIMENT_TOPOLOGY_MISSING")
+    honest = [uid for uid in permitted if uid != deviator]
+    original_rows, new_rows = baseline["validator_weight_rows"], deviation["validator_weight_rows"]
+    require(all(original_rows[uid] == new_rows[uid] for uid in honest), "HONEST_VALIDATOR_ROW_CHANGED")
+    require(len({tuple(tuple(pair) for pair in original_rows[uid]) for uid in permitted}) == 1,
+            "NO_MATCHED_HONEST_BASELINE")
+    all_stake = sum(first["StakeWeight"][uid] for uid in permitted)
+    honest_stake = sum(first["StakeWeight"][uid] for uid in honest)
+    require(honest_stake * 65535 > baseline["kappa"] * all_stake, "HONEST_STAKE_BELOW_CONSENSUS_THRESHOLD")
+    raised = dict(new_rows[deviator])
+    before = first["Consensus"][miner]
+    after = second["Consensus"][miner]
+    denominator = sum(raised.values())
+    numerator = raised.get(miner, 0) * 65535
+    require(denominator > 0 and numerator > (after + 1) * denominator, "DEVIATOR_DID_NOT_OVERRATE_TARGET")
+    consistent = (abs(after - before) <= 1 and second["ValidatorTrust"][deviator] < first["ValidatorTrust"][deviator]
+                  and second["Incentive"][miner] <= first["Incentive"][miner] + 1)
+    return {"source": "FINALIZED_EPOCH_CONTRAST", "baseline": baseline, "deviation": deviation,
+            "deviator_uid": deviator, "target_uid": miner, "deviator_input_u16_floor": numerator // denominator,
+            "honest_stake_u16_units": honest_stake, "active_stake_u16_units": all_stake,
+            "observed_consistent_with_clipping": consistent,
             "acceptance_verified": False}
 
 
@@ -261,14 +324,22 @@ def audit_neuron_commit(evidence, application_block=None):
 
 def main():
     parser = ArgumentParser(description="Reproduce Mona's public NetUID 677 evidence without a wallet")
-    parser.add_argument("--preflight", action="store_true", help="read the finalized testnet experiment prerequisites once")
+    current = parser.add_mutually_exclusive_group()
+    current.add_argument("--preflight", action="store_true", help="read the finalized testnet experiment prerequisites once")
+    current.add_argument("--epoch-block", help="capture rows, consensus and incentives at a finalized epoch boundary")
+    current.add_argument("--contrast-epochs", nargs=2, metavar=("CONTROL", "DEVIATION"))
+    parser.add_argument("--deviator-uid", type=int)
+    parser.add_argument("--target-uid", type=int)
     parser.add_argument("--bundle", type=Path, default=Path("evidence/testnet-677-round.json"))
     parser.add_argument("--snapshot-height", type=int)
     parser.add_argument("--application-block")
     parser.add_argument("--neuron-commit", type=Path, help="verify the SDK daemon's finalized commitment and optional application")
     args = parser.parse_args()
-    if args.preflight and (args.snapshot_height is not None or args.application_block or args.neuron_commit):
-        parser.error("--preflight cannot be combined with a historical or commit audit")
+    if args.contrast_epochs and (args.deviator_uid is None or args.target_uid is None):
+        parser.error("--contrast-epochs requires --deviator-uid and --target-uid")
+    if ((args.preflight or args.epoch_block or args.contrast_epochs)
+            and (args.snapshot_height is not None or args.application_block or args.neuron_commit)):
+        parser.error("--preflight and --epoch-block cannot be combined with a commitment audit")
     if args.neuron_commit and args.snapshot_height is not None:
         parser.error("--snapshot-height is not applicable to --neuron-commit")
     try:
@@ -276,13 +347,19 @@ def main():
     except ImportError:
         print(json.dumps({"error": "CHAIN_EXTRAS_REQUIRED", "acceptance_verified": False}))
         return 2
-    if args.preflight:
+    if args.preflight or args.epoch_block or args.contrast_epochs:
         reader = None
         try:
             bundle = json.loads(args.bundle.read_text())
             proposal = decode_record(WeightProposal, canonical(bundle["round"]["proposal"]))
             reader = SubstrateReader(ENDPOINT)
-            result = preflight(reader, proposal.subnet, now=int(time.time()))
+            now = int(time.time())
+            if args.contrast_epochs:
+                first, second = (epoch_snapshot(reader, proposal.subnet, block, now=now) for block in args.contrast_epochs)
+                result = contrast_epochs(first, second, args.deviator_uid, args.target_uid)
+            else:
+                result = (preflight(reader, proposal.subnet, now=now) if args.preflight
+                          else epoch_snapshot(reader, proposal.subnet, args.epoch_block, now=now))
         except ProtocolError as error:
             result = {"netuid": NETUID, "error": str(error), "acceptance_verified": False}
         except (OSError, WebSocketException, KeyError, TypeError, ValueError):
@@ -291,7 +368,8 @@ def main():
             if reader is not None:
                 reader.close()
         print(json.dumps(result, indent=2, sort_keys=True))
-        return 0 if result.get("topology_and_settings_present") else 2
+        return 0 if (result.get("topology_and_settings_present") or result.get("source") == "FINALIZED_CHAIN_EPOCH"
+                     or result.get("observed_consistent_with_clipping")) else 2
     bundle = json.loads((args.neuron_commit or args.bundle).read_text())
     for delay in (2, 5, None):
         try:

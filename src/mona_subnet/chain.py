@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from typing import Protocol
 
+from .capacity import CapacityReceipt
 from .incentives import ArchivedRound, incentive_points
 from .protocol import IncentiveIntent, SubnetInstance
 from .scoring import IncentiveReport, verify_report
@@ -228,6 +229,69 @@ class WeightProposal:
 def _number(value: object, maximum: int = 65_535) -> int:
     require(type(value) is int and 0 <= value <= maximum, "INVALID_CHAIN_WEIGHT_PARAMETERS")
     return value
+
+
+@dataclass(frozen=True, slots=True)
+class CapacityMiner:
+    group: str
+    hotkey: str
+
+    def __post_init__(self) -> None:
+        identifier(self.group)
+        identifier(self.hotkey)
+
+
+def _capacity_proposal(reader: FinalizedReader, head: SubnetHead, receipt: CapacityReceipt, validator: str,
+                       miners: tuple[CapacityMiner, ...], max_age: int) -> WeightProposal:
+    require(receipt.closed_at <= head.observed_at, "CAPACITY_EPOCH_NOT_CLOSED_ON_CHAIN")
+    points = {result.group: result.score for result in receipt.groups}
+    assigned = {miner.group: miner.hotkey for miner in miners}
+    require(len(assigned) == len(miners) and assigned.keys() == points.keys()
+            and len(set(assigned.values())) == len(miners), "INVALID_CAPACITY_HOTKEY_ENROLLMENT")
+
+    def get(name, *keys):
+        return reader.value("SubtensorModule", name, (head.instance.netuid, *keys), head.block)
+
+    def resolve(hotkey):
+        identifier(hotkey)
+        uid = _number(get("Uids", hotkey))
+        require(get("Keys", uid) == hotkey, "UID_MAPPING_CHANGED")
+        return uid
+
+    validator_uid = resolve(validator)
+    permits = get("ValidatorPermit")
+    require(isinstance(permits, (list, tuple)) and len(permits) > validator_uid
+            and permits[validator_uid] is True, "VALIDATOR_NOT_PERMITTED")
+    targets = sorted((resolve(hotkey), hotkey, points[group]) for group, hotkey in assigned.items() if points[group] > 0)
+    require(bool(targets), "NO_CURRENT_CAPACITY_WEIGHTS")
+    uids = tuple(uid for uid, _, _ in targets)
+    require(len(uids) == len(set(uids)) and validator_uid not in uids, "DUPLICATE_OR_SELF_WEIGHTS")
+    peak = max(score for _, _, score in targets)
+    weights = tuple((score * 65_535 + peak // 2) // peak for _, _, score in targets)
+    minimum, maximum = _number(get("MinAllowedWeights")), _number(get("MaxWeightsLimit"))
+    require(len(weights) >= max(1, minimum) and min(weights) > 0
+            and 65_535 ** 2 <= maximum * sum(weights), "CHAIN_WEIGHT_LIMITS_NOT_MET")
+    version = _number(get("WeightsVersionKey"), 2**53 - 1)
+    require(get("CommitRevealWeightsEnabled") is True, "CAPACITY_COMMIT_REVEAL_REQUIRED")
+    return WeightProposal(head.instance, head.block, head.height, validator, validator_uid, uids,
+                          tuple(hotkey for _, hotkey, _ in targets), weights, version, True,
+                          receipt.plan_id, receipt.id, head.observed_at + max_age)
+
+
+def propose_capacity_weights(reader: FinalizedReader, subnet: SubnetInstance, receipt: CapacityReceipt, validator: str,
+                             miners: tuple[CapacityMiner, ...], *, now: int, max_age: int) -> WeightProposal:
+    head = finalized_subnet(reader, subnet, now, max_age)
+    return _capacity_proposal(reader, head, receipt, validator, miners, max_age)
+
+
+def observe_capacity_weights(reader: FinalizedReader, proposal: WeightProposal, subnet: SubnetInstance,
+                             receipt: CapacityReceipt, validator: str, miners: tuple[CapacityMiner, ...],
+                             *, now: int, max_age: int, block: str) -> WeightObservation:
+    require(proposal.subnet == subnet, "FOREIGN_WEIGHT_PROPOSAL")
+    head = _observation_head(reader, proposal, now, max_age)
+    origin = _subnet_at(reader, subnet, proposal.observed_block)
+    require(_capacity_proposal(reader, origin, receipt, validator, miners, max_age) == proposal, "FOREIGN_WEIGHT_PROPOSAL")
+    return _observe_weights(reader, proposal, head, block, receipt.closed_at)
 
 
 def propose_weights(reader: FinalizedReader, trust: PinnedRoundTrust, intent: Envelope, report: Envelope,

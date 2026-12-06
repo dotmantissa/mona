@@ -1,3 +1,4 @@
+from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
@@ -54,3 +55,20 @@ def test_preflight_reads_one_block_and_never_claims_acceptance(monkeypatch, perm
 def test_preflight_rejects_other_subnets_without_connecting():
     with pytest.raises(ProtocolError, match="WRONG_TESTNET_SUBNET"):
         audit_testnet.preflight(None, SubnetInstance(SUBNET.genesis, 1, SUBNET.registration), now=NOW)
+
+
+def test_epoch_contrast_checks_unchanged_honest_rows_and_active_stake():
+    vectors = {"ValidatorPermit": [True, True, True, False, False], "Active": [True] * 5,
+               "StakeWeight": [25300, 25300, 14935, 0, 0], "Consensus": [0, 0, 0, 32767, 32767],
+               "ValidatorTrust": [65535, 65535, 65535, 0, 0], "Incentive": [0, 0, 0, 32767, 32767]}
+    baseline = {"netuid": 677, "runtime_spec_version": 499, "hotkeys": list("abcde"), "kappa": 32767,
+                "height": 99, "vectors": vectors, "validator_weight_rows": {uid: [(3, 65535), (4, 65535)] for uid in range(3)}}
+    deviation = deepcopy(baseline)
+    deviation["height"] = 120
+    deviation["validator_weight_rows"][2] = [(3, 65535), (4, 10000)]
+    deviation["vectors"]["ValidatorTrust"][2] = 45000
+    result = audit_testnet.contrast_epochs(baseline, deviation, 2, 3)
+    assert result["observed_consistent_with_clipping"] is True and result["acceptance_verified"] is False
+    deviation["validator_weight_rows"][0] = [(3, 65535), (4, 10000)]
+    with pytest.raises(ProtocolError, match="HONEST_VALIDATOR_ROW_CHANGED"):
+        audit_testnet.contrast_epochs(baseline, deviation, 2, 3)

@@ -123,7 +123,8 @@ class RoundJournal:
             connection.execute("UPDATE round_state SET frozen_at = ?", (now,))
             return now
 
-    def submit(self, channel: Channel, message: Envelope, evidence: Envelope | None = None) -> Receipt:
+    def submit(self, channel: Channel, message: Envelope, evidence: Envelope | None = None, *,
+               limit_per_issuer: int | None = None) -> Receipt:
         require(isinstance(channel, Channel), "UNKNOWN_CHANNEL")
         require((evidence is not None) == (channel in (Channel.REVEAL, Channel.REFERENCE, Channel.ARBITRATION)),
                 "WRONG_EVIDENCE_SHAPE")
@@ -133,6 +134,10 @@ class RoundJournal:
                                           "WHERE channel = ? AND message_id = ? AND evidence_id = ?", identity).fetchone()
             if previous is not None:
                 return Receipt(channel, previous[0], message, evidence)
+            if limit_per_issuer is not None:
+                entries = connection.execute("SELECT message FROM receipts WHERE channel = ?", (channel,))
+                count = sum(Envelope.from_bytes(raw).issuer == message.issuer for (raw,) in entries)
+                require(count < limit_per_issuer, "ROUND_ISSUER_RECEIPT_LIMIT")
             if channel is Channel.COMMIT:
                 require(now < self._intent.core.commit_close and frozen_at is None, "COMMIT_CLOSED")
             else:

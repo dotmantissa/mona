@@ -11,14 +11,17 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from mona_subnet.authorization import SignedWeightApproval, verify_endorsements, verify_weight_approvals
 from mona_subnet.incentives import ArchivedRound
 from mona_subnet.protocol import ReleaseCore
+from mona_subnet.shared_receipts import SharedPolicy, SharedReceipt
+from mona_subnet.shared_status import CertifiedStatus, StatusCheckpoint
 from mona_subnet.chain import ChainUnavailable, SignedOwnerPolicy, SubstrateReader, verify_binding
 from mona_subnet.trust import PinnedRoundTrust, decode_roster
-from mona_subnet.wire import Envelope, ProtocolError, decode_record, hex_bytes, identifier, require
+from mona_subnet.wire import Envelope, ProtocolError, decode_record, digest, hex_bytes, identifier, require
 
 from .deployment import Deployment, PM2Adapter
 from .gate import Authority, Evidence, Gate
 from .operator import Operator
 from .registry import AttestationUnavailable, verify_pypi
+from .shared_gate import refresh_status, verify_shared_plan
 from .state import State
 
 
@@ -50,7 +53,7 @@ class Profile:
         data = tomllib.loads(bounded_read(path).decode("utf-8"))
         expected = {"id", "state", "wheelhouse", "deployment", "authority", "round", "keys", "documents"}
         require(expected <= set(data) <= expected | {"fleet", "sdk_major", "inventory_max_age", "chain", "weights",
-                                                     "attestations", "report_authorization"},
+                                                     "attestations", "report_authorization", "shared_release"},
                 "INVALID_PROFILE_FIELDS")
         identifier(data["id"])
         return cls(path.resolve(), data)
@@ -154,6 +157,21 @@ class Profile:
                 continue
             yield document
 
+    def shared_documents(self) -> tuple[SharedPolicy, tuple[CertifiedStatus, ...], dict]:
+        config = self.data["shared_release"]
+        require(type(config) is dict and set(config) == {"policy", "receipt", "status", "build_key"},
+                "INVALID_SHARED_RELEASE_CONFIGURATION")
+        require(all(type(value) is str for value in config.values()), "INVALID_SHARED_RELEASE_CONFIGURATION")
+        digest(config["build_key"])
+        policy = decode_record(SharedPolicy, bounded_read(self.path(config["policy"])))
+        require(policy.subnet == self.round_trust().core.subnet, "FOREIGN_SHARED_RELEASE_SUBNET")
+        statuses = decode_record(tuple[CertifiedStatus, ...], bounded_read(self.path(config["status"])))
+        return policy, statuses, config
+
+    def shared_status(self, now: int, *, persist: bool) -> StatusCheckpoint:
+        policy, statuses, _ = self.shared_documents()
+        return refresh_status(policy, statuses, self.state, self.data["id"], now=now, persist=persist)
+
     def operator(self) -> Operator:
         trust = self.round_trust()
         authority = self.authority
@@ -190,5 +208,13 @@ class Profile:
 
         gate = Gate(self.data["id"], authority, trust, chain_binding if "chain" in self.data else None, verify_registry,
                     authorize_report if approvals is not None else None, alternate_keys)
+
+        def shared_check(plan, decision, now, persist):
+            policy, statuses, config = self.shared_documents()
+            status = refresh_status(policy, statuses, self.state, self.data["id"], now=now, persist=persist)
+            receipt = decode_record(SharedReceipt, bounded_read(self.path(config["receipt"])))
+            return verify_shared_plan(plan, decision, policy, receipt, status, config["build_key"], now=now)
+
         return Operator(gate, self.state, deployment, PM2Adapter(deployment),
-                        self.evidence, lambda: self.document("revocations", optional=True), lambda: int(time.time()))
+                        self.evidence, lambda: self.document("revocations", optional=True), lambda: int(time.time()),
+                        shared_check if "shared_release" in self.data else None)

@@ -1,6 +1,6 @@
 # Mona: Shared Release Assurance
 
-**Status:** Proposed on December 7, 2026. The offline receipt verifier is implemented and covered by local tests. It does not change the existing promotion policy or establish testnet acceptance, builder independence, or demand.
+**Status:** Proposed on December 7, 2026. Shared witness/notary collection, receipt replay, the opt-in promotion and recall checks, and offline capacity accounting are implemented. Local tests exercise their trust boundaries; they do not establish independent operations, testnet application of the new scores, or paid demand.
 
 **Pitch:** Publish one independently rebuilt Python release; every subscribing validator can verify the same receipt before deploying it. Revoke bad bytes once; every subscriber sees which of its pinned deployments is affected and which previously approved target is still safe to deploy under its policy.
 
@@ -81,7 +81,7 @@ The live preflight and recruitment are critical-path work, not reasons to delay 
 
 `mona receipt --policy policy.json` uses a locally provisioned, canonical `SharedPolicy` with five distinct build groups, four notary keys, the publisher key, the subnet instance and the policy age limit. The policy is an input, never accepted from the publisher's receipt. The operator also pins the expected build key independently from the intended source, recipe, build inputs, toolchain and wheel target. A receipt may be shared; authorization and revocation state may not be inferred from it.
 
-Given a signed shared intent and a closed journal, prepare the portable transcript. Each notary repeats the replay against its own journal and signs on its own machine; use its already provisioned application key outside the repository, not a wallet key. For the offline slice no shared intake replication is provided: never call three copies of one collector's journal independently observed evidence.
+Given a signed shared intent and a closed journal, prepare the portable transcript. Each notary repeats the replay against its own journal and signs on its own machine; use its already provisioned application key outside the repository, not a wallet key. The offline commands do not replicate intake; use the shared intake workflow to collect separately. Three copies of one collector's journal are not independently observed evidence.
 
 ```bash
 mona receipt --policy policy.json prepare --intent intent.json --journal local.sqlite3 > transcript.json
@@ -93,7 +93,35 @@ mona receipt --policy policy.json verify --receipt receipt.json --build-key "$MO
   --wheel "$STAGED_WHEEL"
 ```
 
-`verify` checks the three-of-four signed transcript, publisher opening, in-window witness commitments, signed build evidence, and candidate SHA-256. It exits `0` for `MATCH`, `10` for `MISMATCH`, `11` for `UNKNOWN`, or `2` for invalid, expired or untrusted input. `MATCH` covers one wheel's bytes, not dependency safety, revocation freshness, provenance beyond the configured keys or deployment. This slice does not hook into `mona upgrade`. Reproduce the local signed-fixture workflow with `pytest -q tests/test_shared_receipts.py`.
+`verify` checks the three-of-four signed transcript, publisher opening, in-window witness commitments, signed build evidence, and candidate SHA-256. It exits `0` for `MATCH`, `10` for `MISMATCH`, `11` for `UNKNOWN`, or `2` for invalid, expired or untrusted input. Offline `MATCH` covers one wheel's bytes, not dependency safety, status freshness, or authorization to deploy.
+
+### Shared neurons
+
+- Provision a read-only `SharedPolicy` pin file on every host. Put a copy of the approved `core.json`, signed shared `intent.json`, `build.json`, and the hashed `source/` into `INBOX/<intent-envelope-id>/`. Only copy signed `candidate.json` to the validator inbox after commit close. Do not prepublish the artifact or its digest for a paid cold build.
+- Each notary runs `mona-validator --shared-policy policy.json --notary notary-a --inbox INBOX --state STATE --port 8787` with a different signer and independent state. The listener is loopback-only. For remote builders, provision HTTPS reverse proxies and keep signer directories outside the checkout. Do not pass `--submit-testnet` to claim shared scoring is live.
+- Each witness runs `mona-witness --shared-policy policy.json --endpoint https://notary-a.example --endpoint https://notary-b.example --endpoint https://notary-c.example --inbox INBOX --state STATE --seat seat-a`. It builds in the isolated runner and spools one sealed opening. Its delivery markers are per endpoint, so retrying one notary does not create another build or new nonce. Set the existing `MONA_SIGNER_DIR` to the operator-provisioned directory containing only role keys.
+- Each notary verifies its own closed journal. It normalizes verified receipt timestamps to phase boundaries so seconds of network skew do not alter an otherwise identical transcript. The signed portable transcript does **not** report observed wall-clock receipt times; these remain in the local SQLite journal. The full independently received message sets must agree for three declarations to assemble. Inconsistent delivery can therefore result in no certified proof, not a relaxed quorum.
+- `MONA_TEST_SHARED_REAL=1 pytest -q tests/test_shared_receipts.py` exercises three isolated builds, three local HTTP journal replicas with different receive clocks, restart replay, status and scoring. These processes share one host and are not evidence of independent administrative control.
+
+### Shared Status And Promotion
+
+Status is a short-lived, cumulative SHA-256 denylist certified by three of four notaries. `mona receipt --policy policy.json status-attest --checkpoint next.json --state notary.sqlite3 --issuer notary-a --key "$MONA_NOTARY_KEY_FILE"` signs a new checkpoint. Pass `--history current.json` after revision 1. `status-assemble` takes the same optional history and three `--declaration FILE` arguments. Distribute the resulting complete canonical JSON atomically. This pilot bounds the complete chain and denylist at 256 entries each: rotate to a newly enrolled policy in a controlled cutover before capacity is reached, never delete an entry to fit.
+
+Enable the additional guard in an existing operator profile:
+
+```toml
+[shared_release]
+policy = "shared-policy.json"
+receipt = "shared-receipt.json"
+status = "shared-status.json"
+build_key = "<independently pinned build key>"
+```
+
+`mona check` is read-only; `mona upgrade --promote` persists the verified status high-water mark and rechecks the exact staged plan before switching. Missing status, expiry, rollback, and same-or-later conflicting history cannot authorize a promotion. A certified fork encountered on a write persists a refusal across restarts. Shared status joins signed Fleet Recall inventories; it never rewrites the running process. The legacy publisher, dependency and adapter policies still apply: the new layer adds a gate, not a bypass. Feed delivery and approval of a previous rollback target remain operator actions.
+
+### Capacity Replay
+
+`mona capacity --policy POLICY --plan PLAN --plan-id PLAN_ID --proofs PROOFS --proofs-id PROOFS_ID --epoch EPOCH` replays a pinned capacity plan and a pinned set of verified receipts. A job reserves five contracted slots within the per-epoch budget and publisher quota. Exact build keys and intent IDs cannot be duplicated, late or missing submissions do not earn service credit, and audit credit requires the committed expected output. Stable payable IDs are for invoice deduplication. The replay makes no payment and does not submit weights; live routing, contract pricing and proof-feed completeness still require external validation. The published score is an integer, weighted by live and audit accuracy at 80:20, scaled by the previous 16 delivered/assigned results. A lack of current live success, audit assignments, or past outcomes produces zero, not synthetic history.
 
 ## Testnet preflight
 
@@ -104,3 +132,5 @@ timeout 45s env PYTHONPATH=src python scripts/audit_testnet.py --preflight
 ```
 
 This checks one finalized state, prints JSON, and never opens a wallet or submits a transaction. Exit `2` means missing prerequisites or an invalid read; `0` only means the minimum role counts and current commit configuration are present. It does not establish stake distribution, group independence, weight application, or Yuma clipping. Run it again after registration and verify active stake and target assignments before writing any experiment weights.
+
+After a testnet experiment, capture one finalized epoch with `--epoch-block BLOCK_HASH`, or compare the control and deviation with `--contrast-epochs CONTROL_HASH DEVIATION_HASH --deviator-uid UID --target-uid UID`. Run either option with the same timeout. The contrast requires the same runtime, hotkey mapping, active stake and honest weight rows; it reports whether the observed changes are consistent with clipping, not final acceptance. Keep the commitment and application receipts and the operator-control evidence alongside these snapshots.
