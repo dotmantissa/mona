@@ -1,0 +1,1 @@
+{"authority_mode": "LOCAL_PIN", "chain_block": null, "evaluated_at": 1796597186, "expires_at": null, "outcome": "HOLD", "plan_digest": "458fe57c8107a9e689a569142a7127243e52b3d77cbd3136d2174a517a7362f7", "policy_version": 1, "reason": "REFERENCE_DIGEST_MISMATCH", "report_id": "eaf35d124657c4c93dc1a43a9857e125fac58286bd83a5d2f258bb934e538324", "revocation_version": 1}

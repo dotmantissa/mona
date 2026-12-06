@@ -1,0 +1,7 @@
+{
+  "name": "mona-demo",
+  "private": true,
+  "dependencies": {
+    "pm2": "7.1.4"
+  }
+}

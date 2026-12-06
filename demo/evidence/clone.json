@@ -1,0 +1,1 @@
+{"authority_mode": "LOCAL_PIN", "chain_block": null, "evaluated_at": 1796597189, "expires_at": null, "outcome": "UNKNOWN", "plan_digest": "dc8c6c074e9780648362e97796b89cca10e040dda210ae8c5e33c722737d9ea1", "policy_version": 1, "reason": "QUORUM_MISSING", "report_id": "fb41bf5ab9ebcd486bb5d21f48b83baee62d71bcdecf40a13bee067ec90a01a3", "revocation_version": 1}

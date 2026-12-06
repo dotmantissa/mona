@@ -11,18 +11,22 @@ Mona is a release gate for Python services, designed for Bittensor validator ope
 
 ## Install and test
 
-Supported verifier target: **CPython 3.12.12, Linux x86-64, glibc ≥ 2.34**. The installer supports pure-Python wheels with a closed dependency graph; source distributions, editable installs, extras, and dependency markers are not accepted.
+Supported verifier target: **CPython 3.12.12, Linux x86-64, glibc ≥ 2.34**. Use Node.js/npm for the PM2 test and Bubblewrap (`/usr/bin/bwrap` with unprivileged user namespaces) for the demo. The installer supports pure-Python wheels with a closed dependency graph; source distributions, editable installs, extras, and dependency markers are not accepted.
 
 ```bash
 base_python=$(realpath "$(command -v python3.12)")
 "$base_python" -m venv .venv
 .venv/bin/python -m pip --isolated install --only-binary=:all: --require-hashes -r requirements-dev.txt
 .venv/bin/python -m pip --isolated install --no-build-isolation --no-deps .
+npm ci --prefix demo --ignore-scripts
+export MONA_TEST_PM2="$PWD/demo/node_modules/pm2/bin/pm2"
 .venv/bin/python -m pytest -q
-.venv/bin/mona --help
+.venv/bin/mona doctor --pm2 "$MONA_TEST_PM2"
+.venv/bin/python examples/rebuild-proof/prove.py
+make demo
 ```
 
-The operator suite builds the publisher, two witnesses, and reference in separate same-host build trees. It promotes a matching wheel, holds a same-version alternate, rejects missing or stale evidence without changing a running service’s PID or release pointer, reconciles an interrupted activation, and blocks a revoked artifact despite a previous allow. Use the optional [PM2 smoke test](docs/operator.md#pm2-smoke-test) to exercise the actual process manager and HTTP health check.
+`make demo` builds owned fixtures in Bubblewrap, promotes two through real PM2 processes on loopback, then exercises tamper, missing witness, cloned group, revocation and fleet recall cases. It writes the actual CLI outputs and a command/hash manifest to `demo/evidence/`. It needs no wallet, does not broadcast, and stops only its own temporary PM2 daemon. Outcomes are deterministic; timestamps, receipt IDs, process IDs, and timings change on fresh runs.
 
 ## Operator Commands
 

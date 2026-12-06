@@ -1,6 +1,6 @@
 # Matched fault-study results
 
-The [pre-registered design](fault-study.md), committed before collection in `7cf6cb8`, is `caed53c89c205a149d54c8059c808bd3dd1f11c3294d84b7ae6d016fca5d4dc3`. All 40 pairs ran on one Linux host using real validator and witness processes and isolated builds. There were 80 signed observations, no incomplete pairs, no exclusions, and no retries of a trial. No chain transactions were made. The centralized arm was one scheduler running all three replicas with the same checks and budget.
+The [pre-registered design](fault-study.md), committed before collection in `7cf6cb8`, is `caed53c89c205a149d54c8059c808bd3dd1f11c3294d84b7ae6d016fca5d4dc3`. All 40 pairs ran on one Linux host using real validator and witness processes and isolated builds. There were 80 captured observations with signed reports, no incomplete pairs, no exclusions, and no retries of a trial. No chain transactions were made. The centralized arm was one scheduler running all three replicas with the same checks and budget.
 
 | Metric | Separately enrolled slots | Single-operator replicas |
 | --- | ---: | ---: |

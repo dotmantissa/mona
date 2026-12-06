@@ -1,0 +1,179 @@
+{
+  "artifacts": {
+    "allow.json": {
+      "argv": [
+        "$REPO/.mona-research/phase1-ci-env/bin/python",
+        "-m",
+        "mona.cli",
+        "upgrade",
+        "--profile",
+        "$DEMO_STATE/benign/ops.toml",
+        "--lock",
+        "$DEMO_STATE/benign/lock.json",
+        "--promote"
+      ],
+      "exit_code": 0,
+      "sha256": "100dc6a41c36e538c71b012f460c09c7ca0c343b55141281cced06cb1c0750d1"
+    },
+    "clone-report.json": {
+      "argv": [
+        "make",
+        "demo"
+      ],
+      "exit_code": 0,
+      "sha256": "5bbd461b9264ed0b0533d8b7323db7a267e6d48ff36853898f6868bbe0c8e980"
+    },
+    "clone.json": {
+      "argv": [
+        "$REPO/.mona-research/phase1-ci-env/bin/python",
+        "-m",
+        "mona.cli",
+        "check",
+        "--profile",
+        "$DEMO_STATE/clone/ops.toml",
+        "--lock",
+        "$DEMO_STATE/clone/lock.json"
+      ],
+      "exit_code": 11,
+      "sha256": "02dd1d1806a1a1bfc6beeae0565d8b22805afe2861556709576a5a2c698fa25d"
+    },
+    "doctor.json": {
+      "argv": [
+        "$REPO/.mona-research/phase1-ci-env/bin/python",
+        "-m",
+        "mona.cli",
+        "doctor",
+        "--pm2",
+        "$REPO/demo/node_modules/pm2/bin/pm2"
+      ],
+      "exit_code": 0,
+      "sha256": "727735fd4722e4786bc91033aa2e8c15cc43ba99617e8743843702779685455d"
+    },
+    "missing.json": {
+      "argv": [
+        "$REPO/.mona-research/phase1-ci-env/bin/python",
+        "-m",
+        "mona.cli",
+        "check",
+        "--profile",
+        "$DEMO_STATE/missing/ops.toml",
+        "--lock",
+        "$DEMO_STATE/missing/lock.json"
+      ],
+      "exit_code": 11,
+      "sha256": "b0876fa2ee8bc023d538d7203c149b3be572545d9bf3e4b4ee1c8d44c21c96c8"
+    },
+    "peer.json": {
+      "argv": [
+        "$REPO/.mona-research/phase1-ci-env/bin/python",
+        "-m",
+        "mona.cli",
+        "upgrade",
+        "--profile",
+        "$DEMO_STATE/peer/ops.toml",
+        "--lock",
+        "$DEMO_STATE/peer/lock.json",
+        "--promote"
+      ],
+      "exit_code": 0,
+      "sha256": "f4633408953eb017ba88fbe219103d71f2877bb103353fe2fa4eba467e372dd2"
+    },
+    "rebuild.json": {
+      "argv": [
+        "$REPO/.mona-research/phase1-ci-env/bin/python",
+        "$REPO/examples/rebuild-proof/prove.py",
+        "--zip-fingerprint"
+      ],
+      "exit_code": 0,
+      "sha256": "27d9c613f1e5949c62cdbfeda734281a775a31155e10f4e88743dc0bf6832231"
+    },
+    "recall.json": {
+      "argv": [
+        "$REPO/.mona-research/phase1-ci-env/bin/python",
+        "-m",
+        "mona.cli",
+        "recall",
+        "--profile",
+        "$DEMO_STATE/benign/ops.toml",
+        "--inventory",
+        "$DEMO_STATE/inventory"
+      ],
+      "exit_code": 0,
+      "sha256": "e00a7626d54776822c1ac4c1497be9da5b286f49669fa5b759e1f4991c06554f"
+    },
+    "revocation-import.json": {
+      "argv": [
+        "$REPO/.mona-research/phase1-ci-env/bin/python",
+        "-m",
+        "mona.cli",
+        "revocations",
+        "--profile",
+        "$DEMO_STATE/benign/ops.toml",
+        "import",
+        "--feed",
+        "$DEMO_STATE/revocations.json"
+      ],
+      "exit_code": 0,
+      "sha256": "85d0d01ab2f65b5bbe9f39d66f03b0c80b8eb6940aacad4cebec2743090283d3"
+    },
+    "revoked.json": {
+      "argv": [
+        "$REPO/.mona-research/phase1-ci-env/bin/python",
+        "-m",
+        "mona.cli",
+        "check",
+        "--profile",
+        "$DEMO_STATE/benign/ops.toml",
+        "--lock",
+        "$DEMO_STATE/benign/lock.json"
+      ],
+      "exit_code": 10,
+      "sha256": "d5288e2806e30c1a09d6346b782187b345a760dcaf4345d61527f296ef95944f"
+    },
+    "simulation.json": {
+      "argv": [
+        "$REPO/.mona-research/phase1-ci-env/bin/python",
+        "-m",
+        "mona.cli",
+        "simulate",
+        "--seed",
+        "677",
+        "--rounds",
+        "50"
+      ],
+      "exit_code": 0,
+      "sha256": "e9e038a827f830c35b54850150d488cb334e26303c8c04f36cc8e7b2f784f184"
+    },
+    "tampered.json": {
+      "argv": [
+        "$REPO/.mona-research/phase1-ci-env/bin/python",
+        "-m",
+        "mona.cli",
+        "check",
+        "--profile",
+        "$DEMO_STATE/tampered/ops.toml",
+        "--lock",
+        "$DEMO_STATE/tampered/lock.json"
+      ],
+      "exit_code": 10,
+      "sha256": "7d2786e6de200692318e4872ffd0cbb4c332c0bb6269307534ea5ef7389e1d9f"
+    },
+    "weights-preview.json": {
+      "argv": [
+        "make",
+        "demo"
+      ],
+      "exit_code": 0,
+      "sha256": "39a6aaa12d1e1ad31ea8f21e24cc41ad38e5f16fec7bf7c068ce3e05b773b3fe"
+    },
+    "witness-import-trap.json": {
+      "argv": [
+        "make",
+        "demo"
+      ],
+      "exit_code": 0,
+      "sha256": "7cffb57c1cb27a253b6f9dacf3b276735c89d6b6ad73c6d4dc6871052504136b"
+    }
+  },
+  "reproduce": "make demo"
+}

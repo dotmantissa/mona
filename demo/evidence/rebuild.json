@@ -1,0 +1,95 @@
+{
+  "scope": "same-host benign wheel fixture; no network or witness independence proof",
+  "publisher_sha256": "e45180eba182d4d80a4f0d8f409e0e8abdef0fdc120eb565f75429bc70ba960d",
+  "witness_sha256": "e45180eba182d4d80a4f0d8f409e0e8abdef0fdc120eb565f75429bc70ba960d",
+  "alternate_sha256": "0648097325c3d5bfdc97f3984b8e6e24e17cd1d4462f365246bf9f0d94c61710",
+  "rebuild_matches": true,
+  "alternate_differs": true,
+  "python": "3.12.12",
+  "zlib": "1.3.1",
+  "zip": {
+    "comment": "",
+    "members": [
+      {
+        "name": "mona_release_fixture/__init__.py",
+        "date_time": [
+          2026,
+          1,
+          1,
+          0,
+          0,
+          0
+        ],
+        "create_system": 3,
+        "external_attr": 2175008768,
+        "flags": 0,
+        "method": 8,
+        "size": 48,
+        "compressed_size": 50,
+        "extra": "",
+        "sha256": "d6e4f6f0023acf08832b4b27ee7c5e3db3fe4ad05881c301b544bd31433a01fd",
+        "compressed_sha256": "11466af1fbfb04a54e69427e9ff5d7516e3c6f3fbdcffb04799d6bbc9e9c059f"
+      },
+      {
+        "name": "mona_release_fixture-0.1.0.dist-info/METADATA",
+        "date_time": [
+          2026,
+          1,
+          1,
+          0,
+          0,
+          0
+        ],
+        "create_system": 3,
+        "external_attr": 27525120,
+        "flags": 0,
+        "method": 8,
+        "size": 88,
+        "compressed_size": 81,
+        "extra": "",
+        "sha256": "efbcdbf9158c1e2965b2d431ba0d8d9c19bdc2f4685f1ff6bdd30c30b89ee167",
+        "compressed_sha256": "5e997d576cdd0749450c2c6a60ae37cf646d7489f85534b3a15327f9a82a35f3"
+      },
+      {
+        "name": "mona_release_fixture-0.1.0.dist-info/WHEEL",
+        "date_time": [
+          2026,
+          1,
+          1,
+          0,
+          0,
+          0
+        ],
+        "create_system": 3,
+        "external_attr": 27525120,
+        "flags": 0,
+        "method": 8,
+        "size": 87,
+        "compressed_size": 86,
+        "extra": "",
+        "sha256": "aad0b0a12256807936d52d4a6f88a1773236ae527564a688bab4e3fe780e8724",
+        "compressed_sha256": "1e09949bfde3e72f715342f479ffc83c42371f33f5c625ca748389ad2a6a13b7"
+      },
+      {
+        "name": "mona_release_fixture-0.1.0.dist-info/RECORD",
+        "date_time": [
+          2026,
+          1,
+          1,
+          0,
+          0,
+          0
+        ],
+        "create_system": 3,
+        "external_attr": 27525120,
+        "flags": 0,
+        "method": 8,
+        "size": 330,
+        "compressed_size": 213,
+        "extra": "",
+        "sha256": "54443e2ea8ba731b29d26cbdc21c220cbb1ba6c02b610287af76d4d7839eeb8f",
+        "compressed_sha256": "e057ac0491591f28b1cf0a2e2f8d455dfd8624df9d3161992a440640f8f76984"
+      }
+    ]
+  }
+}

@@ -13,7 +13,7 @@ from mona_subnet.wire import ProtocolError
 
 from conftest import hashed
 from test_scoring import close, complete, policy_context
-from test_subnet_integration import weight_round
+from test_subnet_integration import weight_round as weight_round
 
 
 def test_report_threshold_requires_distinct_exact_approvals(actors):

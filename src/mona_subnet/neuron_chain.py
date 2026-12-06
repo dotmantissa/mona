@@ -8,11 +8,11 @@ import json
 import os
 from pathlib import Path
 
-from .chain import SubstrateReader, WeightProposal, finalized_subnet, observe_report_weights, propose_weights
+from .chain import WeightProposal, finalized_subnet, observe_report_weights, propose_weights
 from .incentives import ArchivedRound
 from .protocol import IncentiveIntent
 from .scoring import verify_report
-from .wire import Envelope, ProtocolError, canonical, decode_record, hex_bytes, identifier, require
+from .wire import Envelope, canonical, decode_record, hex_bytes, identifier, require
 from .worker import persist_once
 
 

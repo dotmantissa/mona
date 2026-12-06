@@ -20,7 +20,11 @@ jobs:
       - name: Install hash-locked wheels
         run: >-
           python -m pip --isolated install --only-binary=:all: --require-hashes -r requirements-dev.txt
+      - name: Install locked PM2 for activation tests
+        run: npm ci --prefix demo --ignore-scripts
       - name: Verify signed CLI decisions, protocol, staging, activation, and recall
+        env:
+          MONA_TEST_PM2: ${{ github.workspace }}/demo/node_modules/pm2/bin/pm2
         run: python -m pytest -q
       - name: Verify package builds
         run: python -m pip --isolated wheel --no-build-isolation --no-deps --wheel-dir dist .
