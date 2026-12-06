@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from argparse import ArgumentParser
 import csv
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import json
 import os
 from pathlib import Path
@@ -22,6 +22,7 @@ from mona_subnet.verdict import Outcome
 from mona_subnet.chain import WeightProposal, observe_report_weights, propose_weights
 from mona_subnet.experiment import Study, compare
 from mona_subnet.incentives import ArchivedRound
+from mona_subnet.shared_receipts import SharedPolicy, SharedReceipt, SharedTranscript, attest_transcript, verify_receipt
 from mona_subnet.simulation import simulate
 from mona_subnet.wire import Envelope, ProtocolError, canonical, decode_record, hex_bytes, require, sign
 
@@ -31,7 +32,7 @@ from .doctor import diagnose
 from .models import InstallPlan
 from .recall import Match, recall, snapshot
 from .revocations import RevocationBundle
-from .wheels import inspect_plan, wheel_paths
+from .wheels import inspect_plan, wheel_paths, wheel_sha256
 
 
 def _parser() -> ArgumentParser:
@@ -79,6 +80,24 @@ def _parser() -> ArgumentParser:
     simulator.add_argument("--seed", type=int, default=677)
     simulator.add_argument("--rounds", type=int, default=500)
     simulator.add_argument("--false-allow-bonus", type=int, default=10_000)
+    receipt = commands.add_parser("receipt", help="prepare or verify a shared build receipt without deploying")
+    receipt.add_argument("--policy", type=Path, required=True)
+    receipt_actions = receipt.add_subparsers(dest="action", required=True)
+    for name in ("prepare", "attest"):
+        journal = receipt_actions.add_parser(name)
+        journal.add_argument("--intent", type=Path, required=True)
+        journal.add_argument("--journal", type=Path, required=True)
+        if name == "attest":
+            journal.add_argument("--issuer", required=True)
+            journal.add_argument("--key", type=Path, required=True)
+    assembly = receipt_actions.add_parser("assemble")
+    assembly.add_argument("--transcript", type=Path, required=True)
+    assembly.add_argument("--attestation", type=Path, action="append", required=True)
+    assembly.add_argument("--build-key", required=True)
+    verification = receipt_actions.add_parser("verify")
+    verification.add_argument("--receipt", type=Path, required=True)
+    verification.add_argument("--build-key", required=True)
+    verification.add_argument("--wheel", type=Path, required=True)
     launcher = commands.add_parser("launch")
     launcher.add_argument("--root", type=Path, required=True)
     return parser
@@ -97,6 +116,40 @@ def _signing_key(path: Path) -> Ed25519PrivateKey:
 
 def _print(value: object) -> None:
     print(json.dumps(value, sort_keys=True))
+
+
+def _shared_receipt(args) -> int:
+    policy = decode_record(SharedPolicy, bounded_read(args.policy))
+    now = int(time.time())
+    if args.action in ("prepare", "attest"):
+        envelope = Envelope.from_bytes(bounded_read(args.intent))
+        intent = policy.intent(envelope)
+        snapshot = replay_snapshot(args.journal, envelope, policy, intent.core.reveal_close)
+        transcript = SharedTranscript.from_snapshot(envelope, snapshot)
+        if args.action == "prepare":
+            sys.stdout.buffer.write(canonical(asdict(transcript)))
+        else:
+            signer = _signing_key(args.key)
+            attestation = attest_transcript(policy, transcript, snapshot, args.issuer, signer.sign, now=now)
+            sys.stdout.buffer.write(attestation.to_bytes())
+        return 0
+    if args.action == "assemble":
+        require(3 <= len(args.attestation) <= 4, "NOTARY_QUORUM_REQUIRED")
+        transcript = decode_record(SharedTranscript, bounded_read(args.transcript))
+        attestations = (Envelope.from_bytes(bounded_read(path)) for path in args.attestation)
+        receipt = SharedReceipt(transcript, tuple(sorted(attestations, key=lambda attestation: attestation.issuer)))
+        verify_receipt(policy, receipt, expected_build_key=args.build_key, now=now)
+        sys.stdout.buffer.write(canonical(asdict(receipt)))
+        return 0
+    receipt = decode_record(SharedReceipt, bounded_read(args.receipt))
+    evaluation = verify_receipt(policy, receipt, expected_build_key=args.build_key, now=now)
+    if evaluation.status == "MATCH":
+        if args.wheel.name != evaluation.filename:
+            evaluation = replace(evaluation, status="MISMATCH", reason="STAGED_FILENAME_MISMATCH")
+        elif wheel_sha256(args.wheel) != evaluation.candidate_digest:
+            evaluation = replace(evaluation, status="MISMATCH", reason="STAGED_DIGEST_MISMATCH")
+    _print(asdict(evaluation))
+    return {"MATCH": 0, "MISMATCH": 10, "UNKNOWN": 11}[evaluation.status]
 
 
 def _endorse(profile: Profile, args) -> bytes:
@@ -211,6 +264,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "doctor":
             return _preflight(args)
+        if args.command == "receipt":
+            return _shared_receipt(args)
         profile = Profile.read(args.profile)
         if args.command == "endorse":
             sys.stdout.buffer.write(_endorse(profile, args))

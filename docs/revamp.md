@@ -1,6 +1,6 @@
 # Mona: Shared Release Assurance
 
-**Status:** Proposed on December 7, 2026. This is a replacement product thesis and an implementation plan, not a change to the shipped protocol or a report of new results.
+**Status:** Proposed on December 7, 2026. The offline receipt verifier is implemented and covered by local tests. It does not change the existing promotion policy or establish testnet acceptance, builder independence, or demand.
 
 **Pitch:** Publish one independently rebuilt Python release; every subscribing validator can verify the same receipt before deploying it. Revoke bad bytes once; every subscriber sees which of its pinned deployments is affected and which previously approved target is still safe to deploy under its policy.
 
@@ -76,3 +76,21 @@ Each slice gets a separate, reviewed commit. The legacy install gate and histori
 | 6 | External proof and submission | Commit the study design before collection, run all three arms, confirm two repeat fleets and one paid pilot, then submit only the replayable claims. |
 
 The live preflight and recruitment are critical-path work, not reasons to delay the local verifier. Make no new commitments, stake changes or subnet writes while preflight is blocked. Keep the wider ecosystem scope out of submission until a Python-wheel release has been covered end to end.
+
+## Offline receipt workflow
+
+`mona receipt --policy policy.json` uses a locally provisioned, canonical `SharedPolicy` with five distinct build groups, four notary keys, the publisher key, the subnet instance and the policy age limit. The policy is an input, never accepted from the publisher's receipt. The operator also pins the expected build key independently from the intended source, recipe, build inputs, toolchain and wheel target. A receipt may be shared; authorization and revocation state may not be inferred from it.
+
+Given a signed shared intent and a closed journal, prepare the portable transcript. Each notary repeats the replay against its own journal and signs on its own machine; use its already provisioned application key outside the repository, not a wallet key. For the offline slice no shared intake replication is provided: never call three copies of one collector's journal independently observed evidence.
+
+```bash
+mona receipt --policy policy.json prepare --intent intent.json --journal local.sqlite3 > transcript.json
+mona receipt --policy policy.json attest --intent intent.json --journal replica.sqlite3 \
+  --issuer notary-a --key "$MONA_NOTARY_KEY_FILE" > notary-a.json
+mona receipt --policy policy.json assemble --transcript transcript.json --build-key "$MONA_BUILD_KEY" \
+  --attestation notary-a.json --attestation notary-b.json --attestation notary-c.json > receipt.json
+mona receipt --policy policy.json verify --receipt receipt.json --build-key "$MONA_BUILD_KEY" \
+  --wheel "$STAGED_WHEEL"
+```
+
+`verify` checks the three-of-four signed transcript, publisher opening, in-window witness commitments, signed build evidence, and candidate SHA-256. It exits `0` for `MATCH`, `10` for `MISMATCH`, `11` for `UNKNOWN`, or `2` for invalid, expired or untrusted input. `MATCH` covers one wheel's bytes, not dependency safety, revocation freshness, provenance beyond the configured keys or deployment. This slice does not hook into `mona upgrade`. Reproduce the local signed-fixture workflow with `pytest -q tests/test_shared_receipts.py`.

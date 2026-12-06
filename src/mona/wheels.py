@@ -48,6 +48,11 @@ def _open_wheel(path: Path):
         raise
 
 
+def wheel_sha256(path: Path) -> str:
+    with _open_wheel(path) as wheel:
+        return hashlib.file_digest(wheel, "sha256").hexdigest()
+
+
 def _inspect(path: Path, artifact: Artifact) -> WheelMetadata:
     try:
         with _open_wheel(path) as wheel:

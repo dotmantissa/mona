@@ -6,9 +6,14 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 import sqlite3
+from typing import Protocol
 
-from .trust import PinnedRoundTrust
+from .protocol import ReleaseIntent
 from .wire import Envelope, ProtocolError, require, timestamp
+
+
+class IntentTrust(Protocol):
+    def intent(self, envelope: Envelope) -> ReleaseIntent: ...
 
 
 class Channel(StrEnum):
@@ -44,7 +49,7 @@ def _receipts(connection: sqlite3.Connection) -> tuple[Receipt, ...]:
                  for channel, received_at, message, evidence in records)
 
 
-def replay_snapshot(path: Path, signed_intent: Envelope, trust: PinnedRoundTrust, evaluated_at: int) -> RoundSnapshot:
+def replay_snapshot(path: Path, signed_intent: Envelope, trust: IntentTrust, evaluated_at: int) -> RoundSnapshot:
     intent = trust.intent(signed_intent)
     timestamp(evaluated_at)
     require(evaluated_at >= intent.core.reveal_close, "REVEALS_NOT_CLOSED")
@@ -57,7 +62,7 @@ def replay_snapshot(path: Path, signed_intent: Envelope, trust: PinnedRoundTrust
 
 
 class RoundJournal:
-    def __init__(self, path: Path, signed_intent: Envelope, trust: PinnedRoundTrust, clock: Callable[[], int]) -> None:
+    def __init__(self, path: Path, signed_intent: Envelope, trust: IntentTrust, clock: Callable[[], int]) -> None:
         self._path = path
         self._intent = trust.intent(signed_intent)
         self._intent_id = signed_intent.id
