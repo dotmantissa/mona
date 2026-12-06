@@ -1,6 +1,6 @@
 name: Phase 1 protocol
 
-on: [push, pull_request]
+'on': [push, pull_request]
 
 permissions:
   contents: read
@@ -17,7 +17,8 @@ jobs:
         with:
           python-version: '3.12.12'
       - name: Install hash-locked wheels
-        run: python -m pip --isolated install --only-binary=:all: --require-hashes -r requirements-phase1.txt
+        run: >-
+          python -m pip --isolated install --only-binary=:all: --require-hashes -r requirements-phase1.txt
       - name: Verify journal, scoring, verdicts and real fixture digests
         run: python -m pytest -q
       - name: Verify package builds
