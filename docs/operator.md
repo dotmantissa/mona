@@ -56,7 +56,7 @@ To require native dependency provenance, install `mona-release-guard[registry]` 
 
 ## Report Authorization
 
-Without `[report_authorization]`, the enrolled round validator is the sole report signer. For 2-of-3, enroll two additional public keys and require one of them to endorse the primary validator's exact report:
+Without `[report_authorization]`, the enrolled round validator is the sole report signer. For 2-of-3, enroll two additional public keys and require a report and an exact-report endorsement from any two of the three configured validators:
 
 ```toml
 [report_authorization]
@@ -70,6 +70,8 @@ validator-c = "<32-byte Ed25519 public key in lowercase hex>"
 ```
 
 Each signer gets a copy of the closed SQLite journal and the pinned intent, roster, and report. Run `mona endorse --profile ops.toml --journal journal.sqlite3 --issuer validator-b --key "$MONA_VALIDATOR_B_KEY" > validator-b.json` on that validator's host. The key file stays outside the repository and must be owned by the caller with owner-only permissions. The CLI opens the journal read-only, replays at the report's signed evaluation time, and signs only an exact match. Enroll keys under separate control: replay verifies signatures and scoring, but does not independently attest the ingress clock or that the journal contains all submitted messages. Missing signatures yield `UNKNOWN`; present invalid signatures or proof of another report yield `HOLD`. An authorized result carries `VALIDATOR_QUORUM`.
+
+If the original report signer is unavailable, an enrolled signer can replay the same finalized journal and produce the report with `mona endorse --profile ops.toml --journal journal.sqlite3 --issuer validator-b --key "$MONA_VALIDATOR_B_KEY" --issue-at "$EVALUATED_AT" > alternate-report.json`. Point `documents.report` at that report and regenerate endorsements for its exact signed ID; do not carry over proofs from another report envelope. The author counts toward the threshold but cannot endorse its own report.
 
 Alternatively set `mode = "chain-weights"`, `threshold = 2` or higher, `validators` to an array of enrolled validator hotkeys, `seats` to a mapping of seat IDs to witness hotkeys, and `proofs` to the application approval files. Supply the `[chain]` owner-policy config from the [subnet runbook](subnet.md). For a proposal using historical incentive scores, set `history` to the canonical signed-archive JSON that generated the proposal. Each validator runs `mona endorse --profile ops.toml --journal journal.sqlite3 --proposal proposal.json --block "$APPLICATION_BLOCK_HASH" > validator-b.json` with its own `MONA_BT_WALLET`, `MONA_BT_HOTKEY` and `MONA_BT_WALLET_DIR`. The command uses only the testnet hotkey, does not broadcast, and signs after both journal replay and finalized application checks. The gate requires distinct permitted signers, verifies all report-bound applications, and checks for matching rows and unchanged UIDs on the fresh finalized head. This result carries `CHAIN_WEIGHTS`, distinct from `CHAIN_VERIFIED` (which only attests the owner-policy binding). Matching applied rows are not proof of Yuma incentives or independent operation.
 

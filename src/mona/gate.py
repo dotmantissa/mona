@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -41,6 +41,7 @@ class Gate:
     chain: Callable[[str, int], SubnetBinding] | None = None
     verify_registry: Callable[[DependencyPolicy], None] | None = None
     authorize_report: Callable[[Envelope, Envelope, int], Approval] | None = None
+    alternate_report_keys: Mapping[str, Ed25519PublicKey] | None = None
 
     def policy(self, evidence: Evidence) -> PublisherPolicy:
         policy = self.authority.verify(evidence.policy, PublisherPolicy)
@@ -92,7 +93,7 @@ class Gate:
         binding = PlanBinding(plan.id, evidence.intent.id, plan.app.target, plan.app.sha256)
         assessment = PolicyAssessment(binding, evidence.policy.id, expiry, Outcome.ALLOW)
         decision = decide(binding, assessment, revocations, self.trust, evidence.intent, evidence.report, now=now,
-                          authorize=self.authorize_report)
+                          authorize=self.authorize_report, alternate_keys=self.alternate_report_keys)
         if checked and self.authorize_report is None:
             return replace(decision, authority_mode="CHAIN_VERIFIED", chain_block=checked.head.block)
         return decision

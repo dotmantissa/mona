@@ -13,7 +13,7 @@ import time
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from mona_subnet.authorization import endorse_report, sign_weight_approval, verify_journal
+from mona_subnet.authorization import endorse_report, issue_report, sign_weight_approval, verify_journal
 from mona_subnet.build_runner import BuildSpec
 from mona_subnet.journal import replay_snapshot
 from mona_subnet.neuron_chain import GENESIS, validator_wallet
@@ -72,6 +72,7 @@ def _parser() -> ArgumentParser:
             mode.add_argument("--proposal", type=Path)
             command.add_argument("--key", type=Path)
             command.add_argument("--block")
+            command.add_argument("--issue-at", type=int, help="issue a report from a closed journal at this evaluation time")
     study = commands.add_parser("compare")
     study.add_argument("--study", type=Path, required=True)
     simulator = commands.add_parser("simulate")
@@ -102,17 +103,25 @@ def _endorse(profile: Profile, args) -> bytes:
     config = profile.authorization()
     require(config is not None, "REPORT_AUTHORIZATION_MISSING")
     trust = profile.round_trust()
-    intent, report = profile.document("intent"), profile.document("report")
-    evaluated = verify_report(trust, intent, report).evaluated_at
-    snapshot = replay_snapshot(args.journal, intent, trust, evaluated)
+    intent = profile.document("intent")
     now = int(time.time())
     if args.issuer is not None:
         require(config["mode"] == "endorsements" and args.key is not None and args.block is None,
                 "ENDORSEMENT_SIGNER_REQUIRED")
-        return endorse_report(trust, intent, report, snapshot, profile.endorsement_keys(config), args.issuer,
-                              _signing_key(args.key).sign, now=now).to_bytes()
-    require(config["mode"] == "chain-weights" and args.block is not None and args.key is None,
+        keys = profile.endorsement_keys(config)
+        signer = _signing_key(args.key).sign
+        if args.issue_at is not None:
+            snapshot = replay_snapshot(args.journal, intent, trust, args.issue_at)
+            return issue_report(trust, intent, snapshot, keys, args.issuer, signer, now=now).to_bytes()
+        report = profile.document("report")
+        evaluated = verify_report(trust, intent, report, alternate_keys=keys).evaluated_at
+        snapshot = replay_snapshot(args.journal, intent, trust, evaluated)
+        return endorse_report(trust, intent, report, snapshot, keys, args.issuer, signer, now=now).to_bytes()
+    require(config["mode"] == "chain-weights" and args.block is not None and args.key is None and args.issue_at is None,
             "WEIGHT_APPROVAL_BLOCK_REQUIRED")
+    report = profile.document("report")
+    evaluated = verify_report(trust, intent, report).evaluated_at
+    snapshot = replay_snapshot(args.journal, intent, trust, evaluated)
     verify_journal(trust, intent, report, snapshot, now=now)
     proposal = decode_record(WeightProposal, bounded_read(args.proposal))
     validator = proposal.validator_hotkey

@@ -161,6 +161,7 @@ class Profile:
                 {key.public_bytes_raw() for key in trust.keys.values()}, "SHARED_OPERATOR_SIGNER")
         deployment = self.deployment
         approvals = self.authorization()
+        alternate_keys = self.endorsement_keys(approvals) if approvals and approvals["mode"] == "endorsements" else None
 
         def chain_binding(policy_id, now):
             with self.chain() as (reader, chain):
@@ -178,10 +179,9 @@ class Profile:
             verify_pypi(pin, data)
 
         def authorize_report(intent, report, now):
-            if approvals["mode"] == "endorsements":
-                keys = self.endorsement_keys(approvals)
+            if alternate_keys is not None:
                 proofs = tuple(Envelope.from_bytes(document) for document in self.approval_documents(approvals))
-                return verify_endorsements(trust, intent, report, keys, approvals["threshold"], proofs)
+                return verify_endorsements(trust, intent, report, alternate_keys, approvals["threshold"], proofs)
             proofs = tuple(decode_record(SignedWeightApproval, document) for document in self.approval_documents(approvals))
             with self.chain() as (reader, chain):
                 return verify_weight_approvals(reader, trust, intent, report, tuple(approvals["validators"]),
@@ -189,6 +189,6 @@ class Profile:
                                                max_age=chain["max_age"], history=self.weight_history(approvals))
 
         gate = Gate(self.data["id"], authority, trust, chain_binding if "chain" in self.data else None, verify_registry,
-                    authorize_report if approvals is not None else None)
+                    authorize_report if approvals is not None else None, alternate_keys)
         return Operator(gate, self.state, deployment, PM2Adapter(deployment),
                         self.evidence, lambda: self.document("revocations", optional=True), lambda: int(time.time()))

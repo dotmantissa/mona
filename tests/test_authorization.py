@@ -4,7 +4,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import pytest
 
-from mona_subnet.authorization import endorse_report, sign_weight_approval, verify_endorsements, verify_weight_approvals
+from mona_subnet.authorization import endorse_report, issue_report, sign_weight_approval, verify_endorsements, verify_weight_approvals
 from mona_subnet.chain import RuntimeEvent, propose_weights
 from mona_subnet.journal import replay_snapshot
 from mona_subnet.scoring import score
@@ -34,7 +34,8 @@ def test_report_threshold_requires_distinct_exact_approvals(actors):
         def authorize(release, quorum, now):
             return verify_endorsements(actors.trust, release, quorum, validators, threshold, approvals)
 
-        return decide(*policy_context(actors, intent), actors.trust, intent, signed_report, now=301, authorize=authorize)
+        return decide(*policy_context(actors, intent), actors.trust, intent, signed_report, now=301, authorize=authorize,
+                      alternate_keys=validators)
 
     approval = endorse("second")
     assert verdict(1, (), validators={}).authority_mode == "VALIDATOR_QUORUM"
@@ -43,6 +44,11 @@ def test_report_threshold_requires_distinct_exact_approvals(actors):
     assert verdict(2, (endorse("third"),)).outcome is Outcome.ALLOW
     assert verdict(3, (approval,)).outcome is Outcome.UNKNOWN
     assert verdict(3, (approval, endorse("third"))).outcome is Outcome.ALLOW
+    alternate = issue_report(actors.trust, intent, replay, keys, "second", signers["second"].sign, now=301)
+    assert verdict(2, (), signed_report=alternate).outcome is Outcome.UNKNOWN
+    assert verdict(2, (endorse("third", alternate),), signed_report=alternate).outcome is Outcome.ALLOW
+    assert verdict(2, (approval,), signed_report=alternate).reason == "UNENROLLED_OR_DUPLICATE_VALIDATOR"
+    assert decide(*policy_context(actors, intent), actors.trust, intent, alternate, now=301).outcome is Outcome.HOLD
     assert verdict(2, (approval, approval)).reason == "UNENROLLED_OR_DUPLICATE_VALIDATOR"
     assert verdict(2, (replace(approval, issuer="stranger"),)).outcome is Outcome.HOLD
     assert verdict(2, (approval,), validators={"second": keys["second"], "third": keys["second"]}).reason == (

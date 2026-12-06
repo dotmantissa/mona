@@ -1,8 +1,10 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from .authorization import Approval, ApprovalUnavailable
 from .chain import ChainUnavailable
@@ -71,7 +73,8 @@ class Decision:
 
 def decide(plan: PlanBinding, policy: PolicyAssessment, revocations: RevocationView,
            trust: PinnedRoundTrust, signed_intent: Envelope, signed_report: Envelope | None, *, now: int,
-           authorize: Callable[[Envelope, Envelope, int], Approval] | None = None) -> Decision:
+           authorize: Callable[[Envelope, Envelope, int], Approval] | None = None,
+           alternate_keys: Mapping[str, Ed25519PublicKey] | None = None) -> Decision:
     timestamp(now)
     core = trust.core
 
@@ -100,7 +103,8 @@ def decide(plan: PlanBinding, policy: PolicyAssessment, revocations: RevocationV
     if signed_report is None:
         return result(Outcome.UNKNOWN, "REPORT_MISSING")
     try:
-        report = verify_report(trust, signed_intent, signed_report)
+        report = verify_report(trust, signed_intent, signed_report,
+                               alternate_keys=alternate_keys if authorize is not None else None)
         for credit in report.credits:
             if trust.roster.seat(credit.seat_id).group != credit.group:
                 return result(Outcome.HOLD, "REPORT_ROSTER_MISMATCH")

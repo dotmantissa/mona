@@ -310,6 +310,18 @@ def test_cli_release_check_exits_fail_closed_without_writes(owned_services, tmp_
     (tmp_path / "second.json").write_bytes(capsys.readouterr().out.encode("ascii"))
     code, authorized = check("check")
     assert (code, authorized["authority_mode"]) == (0, "VALIDATOR_QUORUM")
+    endorse = ["endorse", "--profile", str(profile), "--journal", str(incoming.parent / "round.sqlite"),
+               "--key", "unused-test-key"]
+    assert main([*endorse, "--issuer", "second", "--issue-at", "300"]) == 0
+    (tmp_path / "report.json").write_bytes(capsys.readouterr().out.encode("ascii"))
+    (tmp_path / "second.json").unlink()
+    assert check("check")[0] == 11
+    monkeypatch.setattr(cli, "_signing_key", lambda _: third)
+    assert main([*endorse, "--issuer", "third"]) == 0
+    (tmp_path / "third.json").write_bytes(capsys.readouterr().out.encode("ascii"))
+    code, authorized = check("check")
+    assert (code, authorized["authority_mode"]) == (0, "VALIDATOR_QUORUM")
+    (tmp_path / "third.json").unlink()
     (tmp_path / "report.json").unlink()
     code, unknown = check("check")
     assert (code, unknown["outcome"], unknown["reason"]) == (11, Outcome.UNKNOWN, "REPORT_MISSING")

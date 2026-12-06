@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from .journal import Channel, Receipt, RoundSnapshot
 from .protocol import (
@@ -9,7 +12,7 @@ from .protocol import (
     WitnessSeat, candidate_commitment, witness_commitment,
 )
 from .trust import AdjudicatedRoster, PinnedRoundTrust
-from .wire import Envelope, Message, ProtocolError, digest, identifier, require, timestamp
+from .wire import Envelope, Message, ProtocolError, digest, identifier, require, timestamp, verify
 
 QUORUM = 2
 BASE_POINTS = 1000
@@ -101,10 +104,12 @@ class IncentiveReport(QuorumReport):
                 "UNBOUND_GROUP_SCORES")
 
 
-def verify_report(trust: PinnedRoundTrust, signed_intent: Envelope, envelope: Envelope) -> QuorumReport:
+def verify_report(trust: PinnedRoundTrust, signed_intent: Envelope, envelope: Envelope, *,
+                  alternate_keys: Mapping[str, Ed25519PublicKey] | None = None) -> QuorumReport:
     intent = trust.intent(signed_intent)
     schema = IncentiveReport if isinstance(intent, IncentiveIntent) else QuorumReport
-    report = trust.verify(envelope, schema, issuer=trust.roster.validator)
+    key = alternate_keys.get(envelope.issuer) if alternate_keys is not None and envelope.issuer != trust.roster.validator else None
+    report = (verify(envelope, schema, key) if key is not None else trust.verify(envelope, schema, issuer=trust.roster.validator))
     require(report.intent_id == signed_intent.id, "REPORT_INTENT_MISMATCH")
     if isinstance(intent, IncentiveIntent):
         require(isinstance(report, IncentiveReport) and report.slot == intent.slot, "REPORT_SLOT_MISMATCH")

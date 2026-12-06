@@ -35,30 +35,31 @@ class ReportEndorsement(Message):
         digest(self.report_id)
 
 
-def _validator_keys(trust: PinnedRoundTrust, validators: Mapping[str, Ed25519PublicKey]) -> None:
+def _validator_keys(trust: PinnedRoundTrust, validators: Mapping[str, Ed25519PublicKey]) -> dict[str, Ed25519PublicKey]:
     known_keys = {key.public_bytes_raw() for key in trust.keys.values()}
     encoded = {key.public_bytes_raw() for key in validators.values()}
     require(len(validators) <= 31 and len(encoded) == len(validators)
             and not (set(trust.keys) & set(validators) or known_keys & encoded), "SHARED_VALIDATOR_SIGNER")
     for issuer in validators:
         identifier(issuer)
+    return {trust.roster.validator: trust.keys[trust.roster.validator], **validators}
 
 
 def verify_endorsements(trust: PinnedRoundTrust, intent: Envelope, report: Envelope,
                         validators: Mapping[str, Ed25519PublicKey], threshold: int,
                         endorsements: tuple[Envelope, ...]) -> Approval:
-    verify_report(trust, intent, report)
-    _validator_keys(trust, validators)
-    require(type(threshold) is int and 1 <= threshold <= 1 + len(validators), "INVALID_VALIDATOR_THRESHOLD")
+    keys = _validator_keys(trust, validators)
+    verify_report(trust, intent, report, alternate_keys=validators)
+    require(type(threshold) is int and 1 <= threshold <= len(keys), "INVALID_VALIDATOR_THRESHOLD")
     require(len(endorsements) <= len(validators), "TOO_MANY_ENDORSEMENTS")
-    seen: set[str] = set()
+    seen = {report.issuer}
     expected = ReportEndorsement(intent.id, report.id)
     for envelope in endorsements:
         issuer = envelope.issuer
-        require(issuer in validators and issuer not in seen, "UNENROLLED_OR_DUPLICATE_VALIDATOR")
-        require(verify(envelope, ReportEndorsement, validators[issuer]) == expected, "VALIDATOR_REPORT_MISMATCH")
+        require(issuer in keys and issuer not in seen, "UNENROLLED_OR_DUPLICATE_VALIDATOR")
+        require(verify(envelope, ReportEndorsement, keys[issuer]) == expected, "VALIDATOR_REPORT_MISMATCH")
         seen.add(issuer)
-    if len(seen) + 1 < threshold:
+    if len(seen) < threshold:
         raise ApprovalUnavailable("INSUFFICIENT_VALIDATOR_SIGNATURES")
     return Approval("VALIDATOR_QUORUM")
 
@@ -66,17 +67,28 @@ def verify_endorsements(trust: PinnedRoundTrust, intent: Envelope, report: Envel
 def endorse_report(trust: PinnedRoundTrust, intent: Envelope, report: Envelope, snapshot: RoundSnapshot,
                    validators: Mapping[str, Ed25519PublicKey], issuer: str, signer: Callable[[bytes], bytes],
                    *, now: int) -> Envelope:
-    _validator_keys(trust, validators)
-    require(issuer in validators, "UNENROLLED_VALIDATOR")
-    verify_journal(trust, intent, report, snapshot, now=now)
+    keys = _validator_keys(trust, validators)
+    require(issuer in keys and issuer != report.issuer, "UNENROLLED_OR_DUPLICATE_VALIDATOR")
+    verify_journal(trust, intent, report, snapshot, now=now, alternate_keys=validators)
     envelope = sign(ReportEndorsement(intent.id, report.id), issuer, signer)
-    verify(envelope, ReportEndorsement, validators[issuer])
+    verify(envelope, ReportEndorsement, keys[issuer])
+    return envelope
+
+
+def issue_report(trust: PinnedRoundTrust, intent: Envelope, snapshot: RoundSnapshot,
+                 validators: Mapping[str, Ed25519PublicKey], issuer: str, signer: Callable[[bytes], bytes],
+                 *, now: int) -> Envelope:
+    require(issuer in _validator_keys(trust, validators), "UNENROLLED_VALIDATOR")
+    computed = score(trust, intent, snapshot)
+    require(computed.evaluated_at <= now < computed.expires_at, "ENDORSEMENT_REPORT_NOT_FRESH")
+    envelope = sign(computed, issuer, signer)
+    verify_report(trust, intent, envelope, alternate_keys=validators)
     return envelope
 
 
 def verify_journal(trust: PinnedRoundTrust, intent: Envelope, report: Envelope, snapshot: RoundSnapshot,
-                   *, now: int) -> None:
-    original = verify_report(trust, intent, report)
+                   *, now: int, alternate_keys: Mapping[str, Ed25519PublicKey] | None = None) -> None:
+    original = verify_report(trust, intent, report, alternate_keys=alternate_keys)
     require(snapshot.evaluated_at == original.evaluated_at and original.evaluated_at <= now < original.expires_at,
             "ENDORSEMENT_REPORT_NOT_FRESH")
     require(score(trust, intent, snapshot) == original, "VALIDATOR_JOURNAL_DISAGREES")
