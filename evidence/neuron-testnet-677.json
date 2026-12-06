@@ -1,0 +1,73 @@
+{
+  "applied_by_this_commit_at_inclusion": false,
+  "drand_not_before_utc": "2026-12-06T10:39:57+00:00",
+  "epoch": 2,
+  "events": [
+    {
+      "attributes": [
+        "5EsgpSHgZUSazQbZAi93cfG2e4NhGtvM6nnk3Dv92knvgRJw",
+        677,
+        "0x4b4e193e6508bdefbef1d58e91b9d6cc5218e0f8ef335ef6d11dcd4c7459a05d",
+        34583411
+      ],
+      "extrinsic": 6,
+      "name": "TimelockedWeightsCommitted",
+      "pallet": "SubtensorModule"
+    },
+    {
+      "attributes": [],
+      "extrinsic": 6,
+      "name": "TransactionFeePaid",
+      "pallet": "TransactionPayment"
+    },
+    {
+      "attributes": [],
+      "extrinsic": 6,
+      "name": "ExtrinsicSuccess",
+      "pallet": "System"
+    }
+  ],
+  "finalized_head": "6fd90c863d5c1870484f71d46aa2afd922237aa02846e2cb9182de280cc3c09d",
+  "genesis": "8f9cf856bf558a14440e75569c9e58594757048d7b3a84b5d25f6bd978263105",
+  "inclusion": {
+    "block": "ad0613c0515f39b94da15246a1e065539660042ffd992fd6a335cde5bc6e3887",
+    "extrinsic": "f98f2cc8d532096e11ec95a4bd6f7218697df3247306d957824e0dd47ed0e594",
+    "height": 8600719,
+    "index": 6
+  },
+  "netuid": 677,
+  "status": "FINALIZED_COMMIT_ONLY",
+  "submission": {
+    "ciphertext": "4b4e193e6508bdefbef1d58e91b9d6cc5218e0f8ef335ef6d11dcd4c7459a05d",
+    "extrinsic": "f98f2cc8d532096e11ec95a4bd6f7218697df3247306d957824e0dd47ed0e594",
+    "proposal": {
+      "commit_reveal": true,
+      "expires_at": 1796551044,
+      "hotkeys": [
+        "5DtjT4rVCkZH4sHLdso4Uqe2adWrE2TNSSsMixqXHwh5yfh2",
+        "5FnDEJSEfsQUrKjtnZcvrMuVfeRKZgguu7yXnHDu7ynn2vrM"
+      ],
+      "intent_id": "8dcb4fd124133664da593149b40246711186f12b909e41d37e804098d984eb70",
+      "observed_block": "c244cca29e4e43b95f9b5b74d927a717919902e4e7affd31a90ff8a8eba68104",
+      "observed_height": 8600714,
+      "report_id": "6b8096e1f2cfa1e0e4c3353e2cf940f98d7fc355681634f311d234145ab219f1",
+      "subnet": {
+        "genesis": "8f9cf856bf558a14440e75569c9e58594757048d7b3a84b5d25f6bd978263105",
+        "netuid": 677,
+        "registration": "b97442129d0ce86540f3532bde675f9912cc9191fb903092b4d9a04bfbd2a39b"
+      },
+      "uids": [
+        1,
+        2
+      ],
+      "validator_hotkey": "5EsgpSHgZUSazQbZAi93cfG2e4NhGtvM6nnk3Dv92knvgRJw",
+      "validator_uid": 0,
+      "version_key": 0,
+      "weights": [
+        65535,
+        65535
+      ]
+    },
+    "reveal_round": 34583411
+  }
+}

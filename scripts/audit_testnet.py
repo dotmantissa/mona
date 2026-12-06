@@ -14,6 +14,7 @@ import time
 from websocket import WebSocketException
 
 from mona_subnet.chain import ChainUnavailable, SubstrateReader, WeightProposal, finalized_subnet
+from mona_subnet.neuron_chain import Submission
 from mona_subnet.wire import canonical, decode_record, framed_hash, require
 
 
@@ -182,16 +183,50 @@ def audit(bundle, snapshot_height, application_block):
         reader.close()
 
 
+def audit_neuron_commit(evidence):
+    submission = decode_record(Submission, canonical(evidence["submission"]))
+    proposal = submission.proposal
+    require(proposal.subnet.genesis == GENESIS and proposal.subnet.netuid == NETUID and proposal.commit_reveal,
+            "WRONG_TESTNET_SUBNET")
+    claim = evidence["inclusion"]
+    reader = SubstrateReader(ENDPOINT)
+    try:
+        head = finalized_subnet(reader, proposal.subnet, int(time.time()), 180)
+        require(head.height >= claim["height"] > proposal.observed_height
+                and claim["extrinsic"] == submission.extrinsic, "NEURON_SUBMISSION_NOT_FINALIZED")
+        extrinsic, receipt = _extrinsic(reader, {**claim, "extrinsic": f"0x{submission.extrinsic}"},
+                                        "commit_timelocked_mechanism_weights", "TimelockedWeightsCommitted",
+                                        (proposal.validator_hotkey, NETUID, f"0x{submission.ciphertext}", submission.reveal_round))
+        require(extrinsic["address"] == proposal.validator_hotkey, "COMMIT_SIGNER_MISMATCH")
+        require(receipt["event"]["extrinsic"] == claim["index"], "COMMIT_INDEX_MISMATCH")
+        block = claim["block"]
+        epoch = reader.value("SubtensorModule", "SubnetEpochIndex", (NETUID,), block)
+        queue = reader.value("SubtensorModule", "TimelockedWeightCommits", (NETUID, epoch), block)
+        matching = [(height, blake2b(bytes.fromhex(ciphertext[2:]), digest_size=32).hexdigest(), pulse)
+                    for hotkey, height, ciphertext, pulse in queue if hotkey == proposal.validator_hotkey]
+        require(matching == [(claim["height"], submission.ciphertext, submission.reveal_round)], "COMMIT_QUEUE_ENTRY_MISMATCH")
+        require(not any(event.pallet == "SubtensorModule" and event.name == "WeightsSet" and event.extrinsic == claim["index"]
+                        for event in reader.events(block)), "UNEXPECTED_WEIGHT_APPLICATION_IN_COMMIT_EXTRINSIC")
+        seconds = QUICKNET_GENESIS + (submission.reveal_round - 1) * QUICKNET_PERIOD
+        return {"netuid": NETUID, "status": "FINALIZED_COMMIT_ONLY", "commitment": receipt, "epoch": epoch,
+                "drand_not_before_utc": datetime.fromtimestamp(seconds, UTC).isoformat(), "finalized_height": head.height}
+    finally:
+        reader.close()
+
+
 def main():
     parser = ArgumentParser(description="Reproduce Mona's public NetUID 677 evidence without a wallet")
     parser.add_argument("--bundle", type=Path, default=Path("evidence/testnet-677-round.json"))
     parser.add_argument("--snapshot-height", type=int)
     parser.add_argument("--application-block")
+    parser.add_argument("--neuron-commit", type=Path, help="verify the SDK daemon's finalized commitment only")
     args = parser.parse_args()
-    bundle = json.loads(args.bundle.read_text())
+    if args.neuron_commit and (args.snapshot_height is not None or args.application_block):
+        parser.error("--neuron-commit verifies commitment only")
+    bundle = json.loads((args.neuron_commit or args.bundle).read_text())
     for delay in (2, 5, None):
         try:
-            receipt = audit(bundle, args.snapshot_height, args.application_block)
+            receipt = audit_neuron_commit(bundle) if args.neuron_commit else audit(bundle, args.snapshot_height, args.application_block)
         except (ChainUnavailable, OSError, WebSocketException):
             if delay is None:
                 raise

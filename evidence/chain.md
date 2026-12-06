@@ -28,3 +28,11 @@ The [signed round and transaction anchors](testnet-677-round.json) are the audit
 The pinned [official Bittensor commit documentation](https://github.com/RaoFoundation/subtensor/blob/3efc1d78cd9f64f8e27a40cada82669295782f5f/docs/tx/commit-weights.mdx) specifies automatic reveal; there is no separate transaction to send. The [runtime](https://github.com/RaoFoundation/subtensor/blob/3efc1d78cd9f64f8e27a40cada82669295782f5f/pallets/subtensor/src/coinbase/reveal_commits.rs) requires the eligible reveal epoch and the named drand pulse. Snapshot parameters were tempo `360`, commit-reveal enabled at protocol version `4`, reveal delay `1` epoch, weight version key `0`, weight rate limit `100` blocks, stake threshold `0`, and validator permit `true`. The audited commit was queued for drand quicknet round `34581971`; the earliest pulse wall time is **2026-12-06 09:27:57 UTC / 10:27:57 Lagos**. It is not a finality estimate. The rate and permit did not prevent submission; no retry or parameter change was made.
 
 The delay was the scheduled timelock, not a failed extrinsic. When the pulse became available to the runtime in epoch 2, the chain applied the row automatically. The original commitment has an extrinsic hash; the application events have no extrinsic index because they were emitted during block initialization. The audit checks that the validator's `LastUpdate` at both the parent and the application block still refers to the audited commitment.
+
+## Automated Validator Commitment
+
+The packaged validator completed a separate same-host round with two credits and submitted through Bittensor SDK 11.3.8. The [captured receipt](neuron-testnet-677.json) records a finalized commitment at block `8,600,719` (`ad0613c0515f39b94da15246a1e065539660042ffd992fd6a335cde5bc6e3887`), extrinsic `0xf98f2cc8d532096e11ec95a4bd6f7218697df3247306d957824e0dd47ed0e594`. The audit matched the ciphertext hash, drand round `34583411`, successful extrinsic, and runtime queue entry. The earliest pulse time was **11:39:57 Lagos** on Dec 6, 2026; it was not a finality estimate. This receipt proves commitment, not application. No subnet parameters changed.
+
+```bash
+.venv/bin/python scripts/audit_testnet.py --neuron-commit evidence/neuron-testnet-677.json
+```
