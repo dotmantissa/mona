@@ -24,3 +24,27 @@ jobs:
         run: python -m pytest -q
       - name: Verify package builds
         run: python -m pip --isolated wheel --no-build-isolation --no-deps --wheel-dir dist .
+
+  reject-drift:
+    name: Detect mismatched Python patch (${{ matrix.python }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      matrix:
+        python: ['3.12.3', '3.12.11']
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip --isolated install --only-binary=:all: --require-hashes -r requirements-dev.txt
+      - name: Require an actionable refusal
+        env:
+          PYTHONPATH: src
+        run: |
+          status=0
+          python -m mona.cli doctor > doctor.json || status=$?
+          test "$status" -eq 10
+          python -c 'import json; doc = json.load(open("doctor.json")); assert any(issue["code"] == "PYTHON_VERSION_MISMATCH" and issue["remediation"] for issue in doc["issues"])'

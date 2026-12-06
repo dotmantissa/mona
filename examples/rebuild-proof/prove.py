@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+from argparse import ArgumentParser
 import hashlib
 import json
 from pathlib import Path
 import shutil
+from struct import unpack_from
 import subprocess
 import sys
 import tempfile
+from zipfile import ZipFile
+import zlib
 
 
 def build_wheel(fixture: Path, root: Path, *, seed: int, alternate: bool = False) -> str:
@@ -43,13 +47,33 @@ def build_wheel(fixture: Path, root: Path, *, seed: int, alternate: bool = False
     return hashlib.sha256(wheels[0].read_bytes()).hexdigest()
 
 
+def zip_fingerprint(path: Path) -> dict:
+    contents = path.read_bytes()
+    with ZipFile(path) as wheel:
+        members = []
+        for info in wheel.infolist():
+            name_length, extra_length = unpack_from("<HH", contents, info.header_offset + 26)
+            start = info.header_offset + 30 + name_length + extra_length
+            compressed = contents[start:start + info.compress_size]
+            members.append({"name": info.filename, "date_time": info.date_time, "create_system": info.create_system,
+                            "external_attr": info.external_attr, "flags": info.flag_bits, "method": info.compress_type,
+                            "size": info.file_size, "compressed_size": info.compress_size, "extra": info.extra.hex(),
+                            "sha256": hashlib.sha256(wheel.read(info)).hexdigest(),
+                            "compressed_sha256": hashlib.sha256(compressed).hexdigest()})
+        return {"comment": wheel.comment.hex(), "members": members}
+
+
 def main() -> None:
+    parser = ArgumentParser(description="Reproduce the owned static wheel fixture without installing it")
+    parser.add_argument("--zip-fingerprint", action="store_true")
+    args = parser.parse_args()
     fixture = Path(__file__).resolve().parent
     with tempfile.TemporaryDirectory(prefix="mona-rebuild-") as directory:
         root = Path(directory)
         publisher = build_wheel(fixture, root / "publisher", seed=19)
         witness = build_wheel(fixture, root / "witness", seed=37)
         alternate = build_wheel(fixture, root / "alternate", seed=59, alternate=True)
+        details = zip_fingerprint(next((root / "publisher" / "dist").glob("*.whl"))) if args.zip_fingerprint else None
 
     result = {
         "scope": "same-host benign wheel fixture; no network or witness independence proof",
@@ -59,6 +83,8 @@ def main() -> None:
         "rebuild_matches": publisher == witness,
         "alternate_differs": publisher != alternate,
     }
+    if details is not None:
+        result.update(python=sys.version.split()[0], zlib=zlib.ZLIB_RUNTIME_VERSION, zip=details)
     print(json.dumps(result, indent=2))
     if not (result["rebuild_matches"] and result["alternate_differs"]):
         raise SystemExit(1)

@@ -2,6 +2,8 @@
 
 Builds an owned benign package in separate temporary source directories, with a pinned Hatchling toolchain and fixed source epoch. Two builds use the same source and different Python hash seeds; a third changes only a harmless string while keeping the package version unchanged. The script compares the SHA-256 of the complete wheels and exits nonzero unless the first two match and the third differs. It does not install or run the fixture wheels.
 
+Pass `--zip-fingerprint` to compare member order, metadata, uncompressed digests, and the raw compressed bytes across runtimes. See [the recorded comparison](../../evidence/rebuild-toolchain.md).
+
 From the repository root on Linux with Python 3.12 and pip:
 
 ```bash

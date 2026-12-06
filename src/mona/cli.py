@@ -14,6 +14,7 @@ import time
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from mona_subnet.authorization import endorse_report, sign_weight_approval, verify_journal
+from mona_subnet.build_runner import BuildSpec
 from mona_subnet.journal import replay_snapshot
 from mona_subnet.neuron_chain import GENESIS, validator_wallet
 from mona_subnet.scoring import verify_report
@@ -38,10 +39,13 @@ def _parser() -> ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("check", "upgrade", "doctor", "recall", "inventory", "reconcile", "revocations", "weights", "endorse"):
         command = commands.add_parser(name)
-        command.add_argument("--profile", type=Path, required=True)
+        command.add_argument("--profile", type=Path, required=name != "doctor")
         command.add_argument("--json", action="store_true")
         if name in {"check", "upgrade", "doctor"}:
-            command.add_argument("--lock", type=Path, required=True)
+            command.add_argument("--lock", type=Path, required=name != "doctor")
+        if name == "doctor":
+            command.add_argument("--pm2", type=Path)
+            command.add_argument("--build-spec", type=Path)
         if name == "upgrade":
             mode = command.add_mutually_exclusive_group(required=True)
             mode.add_argument("--promote", action="store_true")
@@ -123,6 +127,25 @@ def _endorse(profile: Profile, args) -> bytes:
     return canonical(asdict(sign_weight_approval(proposal, proof.block, signer)))
 
 
+def _preflight(args) -> int:
+    require((args.profile is None) == (args.lock is None), "DOCTOR_REQUIRES_PROFILE_AND_LOCK_TOGETHER")
+    spec = decode_record(BuildSpec, bounded_read(args.build_spec)) if args.build_spec else None
+    pm2 = args.pm2.absolute() if args.pm2 else None
+    settings = {"expected_epoch": spec.source_date_epoch if spec else None}
+    if args.profile is None:
+        result = diagnose(None, {}, None, pm2=pm2, **settings)
+    else:
+        profile = Profile.read(args.profile)
+        plan = decode_record(InstallPlan, bounded_read(args.lock))
+        source = profile.path(profile.data["wheelhouse"])
+        core = profile.round_trust().core
+        require(spec is None or spec.source_bundle == core.source_bundle, "UNAPPROVED_BUILD_SPEC")
+        result = diagnose(plan, inspect_plan(plan, wheel_paths(plan, source)), profile.data.get("sdk_major"),
+                          core=core, pm2=pm2 or Path(profile.deployment.pm2), **settings)
+    _print(result)
+    return 10 if result["issues"] else 0
+
+
 def _ingest(profile: Profile, path: Path) -> None:
     signed = Envelope.from_bytes(bounded_read(path))
     bundle = profile.authority.verify(signed, RevocationBundle)
@@ -177,6 +200,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "simulate":
             _print(simulate(args.seed, args.rounds, args.false_allow_bonus))
             return 0
+        if args.command == "doctor":
+            return _preflight(args)
         profile = Profile.read(args.profile)
         if args.command == "endorse":
             sys.stdout.buffer.write(_endorse(profile, args))
@@ -222,10 +247,6 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if observed else 11
         plan = decode_record(InstallPlan, bounded_read(args.lock))
         source = profile.path(profile.data["wheelhouse"])
-        if args.command == "doctor":
-            result = diagnose(plan, inspect_plan(plan, wheel_paths(plan, source)), profile.data.get("sdk_major"))
-            _print(result)
-            return 10 if result["issues"] else 0
         operator = profile.operator()
         if args.command == "upgrade" and args.promote:
             result = operator.upgrade(plan, source)

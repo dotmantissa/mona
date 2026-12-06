@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from hashlib import file_digest, sha256
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 import os
 from pathlib import Path, PurePosixPath
 import platform
@@ -20,6 +20,10 @@ from .wire import ProtocolError, digest, framed_hash, require, timestamp
 
 MAX_SOURCE_BYTES = 32 * 1024 * 1024
 MAX_WHEEL_BYTES = 128 * 1024 * 1024
+PINNED_PYTHON = "3.12.12"
+PINNED_HATCHLING = "1.27.0"
+FIXTURE_SOURCE_EPOCH = 1767225600
+MIN_SOURCE_EPOCH = 315532800
 BUILD_PACKAGES = ("hatchling", "packaging", "pathspec", "pluggy", "trove-classifiers")
 BUILD_CODE = """import resource, sys
 resource.setrlimit(resource.RLIMIT_CPU, (60, 60))
@@ -55,7 +59,7 @@ class BuildSpec:
         require(0 < len(paths) <= 1024 and paths == tuple(sorted(set(paths))) and "pyproject.toml" in paths,
                 "INVALID_SOURCE_MANIFEST")
         timestamp(self.source_date_epoch)
-        require(self.source_date_epoch >= 315532800, "INVALID_SOURCE_DATE_EPOCH")
+        require(self.source_date_epoch >= MIN_SOURCE_EPOCH, "INVALID_SOURCE_DATE_EPOCH")
 
     @property
     def source_bundle(self) -> str:
@@ -72,10 +76,14 @@ def _hash(path: Path) -> str:
         return file_digest(handle, "sha256").hexdigest()
 
 
+def toolchain_identity() -> dict:
+    return {"python": platform.python_version(), "zlib": zlib.ZLIB_RUNTIME_VERSION,
+            "hatchling": version("hatchling"), "target": f"{platform.system()}-{platform.machine()}",
+            "glibc": platform.libc_ver(), "interpreter_sha256": _hash(Path(sys._base_executable))}
+
+
 def toolchain_id() -> str:
-    return framed_hash("wheel-build-toolchain", {"python": platform.python_version(), "zlib": zlib.ZLIB_RUNTIME_VERSION,
-                       "hatchling": version("hatchling"), "target": f"{platform.system()}-{platform.machine()}",
-                       "glibc": platform.libc_ver(), "interpreter_sha256": _hash(Path(sys._base_executable))})
+    return framed_hash("wheel-build-toolchain", toolchain_identity())
 
 
 def _copy_source(spec: BuildSpec, source: Path, destination: Path) -> None:
@@ -120,9 +128,12 @@ def _check_static_project(spec: BuildSpec, approved: Path) -> None:
 
 def isolated_build(spec: BuildSpec, core: ReleaseCore, source: Path, workspace: Path,
                    *, timeout: float, bubblewrap: Path = Path("/usr/bin/bwrap")) -> Path:
-    require(spec.source_bundle == core.source_bundle and RECIPE == core.recipe
-            and spec.build_inputs == core.build_inputs, "UNAPPROVED_BUILD_INPUTS")
-    require(toolchain_id() == core.toolchain, "TOOLCHAIN_MISMATCH")
+    require(spec.source_bundle == core.source_bundle and RECIPE == core.recipe, "UNAPPROVED_BUILD_INPUTS")
+    try:
+        require(toolchain_id() == core.toolchain, "TOOLCHAIN_MISMATCH")
+        require(spec.build_inputs == core.build_inputs, "UNAPPROVED_BUILD_INPUTS")
+    except PackageNotFoundError as error:
+        raise ProtocolError("TOOLCHAIN_MISMATCH") from error
     require(core.target.platform == f"{platform.system().lower()}-{platform.machine()}" and 0 < timeout <= 90,
             "UNSUPPORTED_BUILD_TARGET_OR_TIMEOUT")
     require(bubblewrap.is_absolute(), "ISOLATION_EXECUTABLE_MUST_BE_ABSOLUTE")
