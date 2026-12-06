@@ -1,8 +1,34 @@
 # Mona
 
-Mona is a release gate for Python services, designed for Bittensor validator operators. It verifies that the exact staged wheel was signed by an authorized publisher and reproduced by two eligible witness groups. An `ALLOW` applies to one install plan, not to a package name or version. A rebuild match is evidence of reproducibility, not proof that the source is safe.
+Mona is a release gate for Python services, designed for Bittensor validator operators. It binds an authorized publisher's sealed release intent to the exact staged wheel and requires two eligible witness groups to reproduce those bytes against a separate reference build. `ALLOW` authorizes one install plan; `HOLD` and `UNKNOWN` do not promote. Optional PM2 promotion confirms the running release, and Fleet Recall finds installations matching signed revocations. Reproducibility is evidence about the build, not proof that the source is safe.
+
+## Verified claims
+
+| Claim | Evidence | Reproduction | Status |
+| --- | --- | --- | --- |
+| NetUID 677 registered and activated; the project-operated validator applied both witness weights | [Chain audit](evidence/chain.md) | `python scripts/audit_testnet.py` with the finalized hashes in the audit | VERIFIED |
+| Packaged SDK loop committed at 8,600,719; both weights finalized at 8,600,944 and were confirmed by read-only replay | [SDK receipt](evidence/neuron-testnet-677.json) | `python scripts/audit_testnet.py --neuron-commit evidence/neuron-testnet-677.json --application-block 60e2c516225cd06c33e12461c4b2706e31fb048d73e4a567d549744d2acd1201` | VERIFIED |
+| Twenty same-host daemon rounds and four `SIGKILL` recoveries matched expected results | [Round captures](evidence/neuron-local.jsonl) | `PYTHONPATH=src python scripts/accept_neurons.py --out /tmp/mona-neurons` | VERIFIED |
+| Strict endorsement and applied-row gates reject missing or mismatched approvals | [Operator runbook](docs/operator.md#report-authorization) | `pytest -q tests/test_authorization.py tests/test_operator.py` | VERIFIED (local) |
+| PM2 activation, safe refusals, revocation and three-way recall match the demo's assertions | [Demo manifest](demo/evidence/manifest.json) | `make demo` | VERIFIED (local) |
+| Byte-identical same-host rebuild and explicit toolchain mismatch refusal | [ZIP comparison](evidence/rebuild-toolchain.md) | `python examples/rebuild-proof/prove.py --zip-fingerprint` and `pytest -q tests/test_doctor.py` | VERIFIED (local) |
+| Both arms achieved 35/40 timely valid quorums, zero false approvals, and tied every matched fault case | [Results](docs/results.md) | `mona compare --study evidence/fault-study/study.json` | VERIFIED (local) |
+| Honest is the best tested unilateral response at baseline; modeled collusion can be profitable in the stress case | [Incentive model](docs/incentive-mechanism.md) | `mona simulate --seed 677 --rounds 500` and `mona simulate --seed 64 --rounds 100 --false-allow-bonus 1000000` | VERIFIED (simulation) |
+| Incentive v2 on chain, multi-validator Yuma clipping, four independent build hosts, production uptake or a network advantage | [Limits](docs/submission.md#limits) | Requires additional permitted validators, independent hosts/operators, or pilot evidence | NOT VERIFIED |
 
 ## How it works
+
+```mermaid
+flowchart LR
+    P[Publisher: sealed intent and candidate] --> V[Validator: signed journal and scoring]
+    W[Witness groups: rebuild, commit, reveal] --> V
+    R[Reference and optional arbiter] --> V
+    V --> C[Testnet: SDK commit and finalized application]
+    V --> G[Operator gate: report, policy, passport, revocations]
+    C -. optional applied-row approval .-> G
+    G --> H[Hash-locked stage and PM2 promotion]
+    H --> F[Signed inventory and Fleet Recall]
+```
 
 1. The publisher signs a release intent that pins the source bundle, build recipe, toolchain, wheel target, roster, policy and round deadlines. The candidate digest stays sealed until commitments close.
 2. The verifier timestamps commitments and reveals in SQLite. After reveals close, it checks signed workflow evidence against a separate reference rebuild and awards at most one credit per group. A signed candidate can fail the gate while its witnesses still earn credit.
@@ -15,6 +41,7 @@ Supported verifier target: **CPython 3.12.12, Linux x86-64, glibc ≥ 2.34**. Us
 
 ```bash
 base_python=$(realpath "$(command -v python3.12)")
+"$base_python" -V  # must print Python 3.12.12
 "$base_python" -m venv .venv
 .venv/bin/python -m pip --isolated install --only-binary=:all: --require-hashes -r requirements-dev.txt
 .venv/bin/python -m pip --isolated install --no-build-isolation --no-deps .
@@ -50,7 +77,7 @@ Run `mona doctor --pm2 /absolute/path/to/pm2` for a read-only runtime preflight 
 - The optional registry verifier checks cached PyPI attestations against a separately pinned GitHub publisher identity. A missing required proof does not become an allow.
 - `mona weights` proposes equal weights in legacy rounds and score-derived weights in versioned incentive rounds. Observation reconstructs the proposal from the signed report and original finalized block, then checks application events and the exact weight row at a later finalized block. **Neither command signs or submits transactions.** The [strict report modes](docs/operator.md#report-authorization) require additional endorsements or applied rows; multiple-validator Yuma acceptance is not verified.
 - `mona-witness` and `mona-validator` run the signed protocol over loopback by default. The [same-host acceptance run](evidence/neuron-local.jsonl) matched all 20 expected release decisions with real isolated builds and four process restarts after `SIGKILL`. The validator has an opt-in SDK path for public testnet submission. This local acceptance run made no chain writes.
-- Versioned incentive rounds add [timeliness, reliability and reference challenges](docs/incentive-mechanism.md). `mona simulate` runs signed synthetic rounds; the incentive redesign has not been demonstrated on testnet.
+- Versioned incentive rounds award base credit only for a correct match, add bounded speed points, use a decayed history of verified rounds, and adjudicate signed reference challenges. [The incentive specification](docs/incentive-mechanism.md) gives the equations, reward limits, and modeled attacks. V2 incentive application is not verified on testnet.
 
 ## Public Testnet
 
@@ -60,6 +87,8 @@ See the [read-only testnet audit](evidence/chain.md) for canonical block and ext
 
 - **Owned acceptance:** Two project-operated witnesses (UIDs `1` and `2`) reproduced the staged wheel in a same-host round. Validator UID `0` [committed the report-derived weights at block `8,600,309`](https://polkadot.js.org/apps/?rpc=wss%3A%2F%2Ftest.finney.opentensor.ai%3A443#/explorer/query/0x0a5824ed2614a09a3cfcfed8b55daf8c03109942892b0ccf5499209bf0109a8b). The chain [revealed and applied both weights at block `8,600,584`](https://polkadot.js.org/apps/?rpc=wss%3A%2F%2Ftest.finney.opentensor.ai%3A443#/explorer/query/0xf0987218093ad938fa81a24d6493cc8a845448a380d4680971e5ab0d76c07a29); `mona weights observe` verified both finalized events and the exact row. This run was not an unattended neuron deployment.
 - **Automated validator:** A separate owned round using the packaged neurons finalized the SDK commitment at `8,600,719`. The chain revealed and applied both weights at `8,600,944`; the [read-only audit](evidence/chain.md#automated-validator-commitment) replays `mona weights observe` with the original signed report and checks attribution to this commitment.
-- **Not established:** Independently administered witnesses, a production release pilot, or a benefit over centralized scheduling. The matched same-host comparison produced `10/12` timely qualifying quorums in each arm, with zero false approvals in either arm.
+- **Not established:** Independent administration, live multi-validator agreement, or a benefit over centralized scheduling. In the [pre-registered 40-pair study](docs/results.md), both arms matched on every decision and missed the network-gain threshold.
 
-Operator code lives in `src/mona`; protocol, scoring, chain reads and comparison code live in `src/mona_subnet`. See [design and verification gates](docs/implementation-plan.md) and the [owned wheel fixture](examples/rebuild-proof/README.md).
+Operator code lives in `src/mona`; protocol, scoring, chain reads and comparison code live in `src/mona_subnet`. See the [submission and rubric map](docs/submission.md), [design and verification gates](docs/implementation-plan.md), and [owned wheel fixture](examples/rebuild-proof/README.md).
+
+**Prior work disclosure:** Mona was formerly called Tripwire. Earlier release-security research and planning are background, not presented as hackathon implementation. The public Mona history, starting at `bf4ed70`, records the wheel fixture, signed rebuild protocol, operator gate and recall, neurons, testnet integration, incentive model, and the experiments shipped for this entry. Third-party dependencies and Bittensor are not project-built work.
