@@ -20,7 +20,50 @@
       "pallet": "System"
     }
   },
-  "application": null,
+  "application": {
+    "events": [
+      {
+        "attributes": [
+          677,
+          0
+        ],
+        "extrinsic": null,
+        "name": "WeightsSet",
+        "pallet": "SubtensorModule"
+      },
+      {
+        "attributes": [
+          677,
+          "5EsgpSHgZUSazQbZAi93cfG2e4NhGtvM6nnk3Dv92knvgRJw"
+        ],
+        "extrinsic": null,
+        "name": "TimelockedWeightsRevealed",
+        "pallet": "SubtensorModule"
+      }
+    ],
+    "observation": {
+      "exit_code": 0,
+      "output": {
+        "block": "f0987218093ad938fa81a24d6493cc8a845448a380d4680971e5ab0d76c07a29",
+        "confirmation_event": 2,
+        "height": 8600584,
+        "intent_id": "d7845d74cb775f081476c355530f48d3596f6f03313c80c20aa3d6b964ae5f32",
+        "proposal_id": "a670e4d2547eed5b3a432ae17a7e93f3bf23ff2be025262b1ed1b14a508962b7",
+        "report_id": "b4361f4e41614e14f96e4f24cef7b7419f79dccd98a87b2c188fefc8df52de95",
+        "weights": [
+          [
+            1,
+            65535
+          ],
+          [
+            2,
+            65535
+          ]
+        ],
+        "weights_set_event": 1
+      }
+    }
+  },
   "commit_only_observation": {
     "exit_code": 2,
     "output": {
@@ -104,26 +147,35 @@
   "settings": {
     "CommitRevealWeightsEnabled": true,
     "CommitRevealWeightsVersion": 4,
-    "LastEpochBlock": 8600218,
+    "LastEpochBlock": 8600578,
     "MaxWeightsLimit": 65535,
     "MinAllowedWeights": 1,
     "PendingEpochAt": 0,
     "RevealPeriodEpochs": 1,
     "StakeThreshold": 0,
-    "SubnetEpochIndex": 1,
+    "SubnetEpochIndex": 2,
     "Tempo": 360,
     "ValidatorPermit": true,
     "WeightsSetRateLimit": 100,
     "WeightsVersionKey": 0
   },
   "snapshot": {
-    "block": "58cd2fb775b3200528deb0855a4964068839806ac363eaef4ed3e67046db0a5e",
-    "height": 8600488,
-    "observed_at": 1796548152,
+    "block": "c54db9d3184498d433398ae187c74cc462873786bbe7ca85ffc51d33e54f91c3",
+    "height": 8600586,
+    "observed_at": 1796549328,
     "spec_version": 499
   },
   "stored_row_at_commit": [],
-  "stored_row_at_snapshot": [],
+  "stored_row_at_snapshot": [
+    [
+      1,
+      65535
+    ],
+    [
+      2,
+      65535
+    ]
+  ],
   "witnesses": [
     {
       "block": "0x926e008f0c488aa7dc94fd059fd5abfd401eedd97921249b8fa3abc844e7e17d",
