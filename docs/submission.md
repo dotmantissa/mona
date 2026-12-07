@@ -13,9 +13,9 @@ A subnet could maintain replacement build capacity across independent operators 
 | Track 1 criterion | Reviewable evidence | What it does not establish |
 | --- | --- | --- |
 | Incentive mechanism (30%) | [Equations, strategy model, challenge rule](incentive-mechanism.md); [baseline](../evidence/incentives-baseline.json) and [stress](../evidence/incentives-stress.json) | Universal equilibrium, collusion immunity, or v2 emission results |
-| Technical execution (25%) | [Live single-validator receipt](../evidence/chain.md#automated-validator-commitment), [local daemon rounds](../evidence/neuron-local.jsonl), [PM2 and recall demo](../demo/evidence/manifest.json) | A continuously hosted service or mainnet safety |
+| Technical execution (25%) | [Finalized two-validator replay](../evidence/chain.md#two-validator-capacity-agreement), [local daemon rounds](../evidence/neuron-local.jsonl), [PM2 and recall demo](../demo/evidence/manifest.json) | A continuously hosted service or mainnet safety |
 | Market relevance (15%) | [Operator setup](operator.md) and signed release/recall exercise | Customer or paid pilot validation |
-| Bittensor fit (10%) | Testnet weight application and [Yuma mapping](incentive-mechanism.md#yuma-and-operating-economics) | Multiple validator agreement or independent operation |
+| Bittensor fit (10%) | [Project-operated testnet agreement](../evidence/chain.md#two-validator-capacity-agreement) and [Yuma mapping](incentive-mechanism.md#yuma-and-operating-economics) | Independent operation, Yuma clipping, or economic advantage |
 | Scalability and economics (10%) | [Matched study budget](fault-study.md#outcomes-and-budget), bounded worker, proposed operator-paid retention | Costs in dollars, throughput at scale, or sustainable emissions |
 | Go-to-market (10%) | Shadow-mode onboarding and [CI recipe](operator.md#ci-release-check) | Distribution, conversion, or adoption |
 
@@ -25,14 +25,14 @@ A subnet could maintain replacement build capacity across independent operators 
 - [x] Public source repository: `dotmantissa/mona`; [setup](../README.md#install-and-test) and [technical evidence](../README.md#verified-claims).
 - [ ] Publish the maintainer-approved open-source license; the public repository does not currently include one.
 - [x] Working prototype: `make demo`; [captured artifacts](../demo/evidence/manifest.json).
-- [x] Testnet deployment: Bittensor public testnet, NetUID `677`; use the [finalized application receipt](../evidence/chain.md#automated-validator-commitment), not a pending commit.
+- [x] Testnet deployment: Bittensor public testnet, NetUID `677`; use the [finalized two-validator application](../evidence/chain.md#two-validator-capacity-agreement), not a pending commit.
 - [x] Written pitch and [prior work disclosure](../README.md#public-testnet).
 - [ ] Demo video URL: **not published**. Record and link a walkthrough using the demo manifest and finalized receipt.
 - [ ] Submit the above on HackQuest. This repository does not attest a submitted form.
 
 ## Limits
 
-- The [replacement rollout](acceptance-handoff.md#live-multi-validator-acceptance) needs current independently controlled roles and finalized score-derived rows. The historical single-validator application does not satisfy it. Legacy v2 and a separate clipping diagnostic are not submission gates.
+- The [independent replacement rollout](acceptance-handoff.md#live-multi-validator-acceptance) needs separately controlled roles and a new finalized replay. The project-operated testnet agreement does not satisfy that gate. Legacy v2 and a separate clipping diagnostic are not submission gates.
 - The [adaptive federation drill](adaptive-results.md) tied both pairs. Same-host demonstrations do not establish independent control, sustainable token economics or operator demand. The release gate does not replace source review. There is no claimed four-host milestone.
 
 ## Final verification
