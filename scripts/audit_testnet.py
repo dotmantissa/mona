@@ -27,7 +27,7 @@ SETTINGS = (
 )
 
 
-def preflight(reader, subnet, *, now):
+def preflight(reader, subnet, *, now, replacement=False):
     require(subnet.genesis == GENESIS and subnet.netuid == NETUID, "WRONG_TESTNET_SUBNET")
     head = finalized_subnet(reader, subnet, now, 180)
 
@@ -45,11 +45,12 @@ def preflight(reader, subnet, *, now):
     runtime = reader.rpc.rpc_request("state_getRuntimeVersion", [f"0x{head.block}"])["result"]["specVersion"]
     permitted_uids = [uid for uid, permit in enumerate(permits) if permit]
     witness_slots = seats - len(permitted_uids)
+    required_witness_slots = 6 if replacement else 5
     blockers = []
     if len(permitted_uids) < 3:
         blockers.append({"code": "INSUFFICIENT_VALIDATOR_PERMITS", "missing": 3 - len(permitted_uids)})
-    if witness_slots < 5:
-        blockers.append({"code": "INSUFFICIENT_NONVALIDATOR_UIDS", "missing": 5 - witness_slots})
+    if witness_slots < required_witness_slots:
+        blockers.append({"code": "INSUFFICIENT_NONVALIDATOR_UIDS", "missing": required_witness_slots - witness_slots})
     if any(settings[name] is None for name in ("Tempo", "MinAllowedWeights", "MaxWeightsLimit", "WeightsVersionKey",
                                                "WeightsSetRateLimit", "StakeThreshold", "CommitRevealWeightsEnabled")):
         blockers.append({"code": "MISSING_RUNTIME_SETTINGS"})
@@ -58,6 +59,7 @@ def preflight(reader, subnet, *, now):
         blockers.append({"code": "UNSUPPORTED_COMMIT_REVEAL_CONFIGURATION"})
     return {"netuid": NETUID, "block": head.block, "height": head.height, "observed_at": head.observed_at,
             "runtime_spec_version": runtime, "permitted_uids": permitted_uids, "nonvalidator_uids": witness_slots,
+            "required_witness_slots": required_witness_slots,
             "settings": settings, "blockers": blockers, "topology_and_settings_present": not blockers,
             "acceptance_verified": False}
 
@@ -326,6 +328,7 @@ def main():
     parser = ArgumentParser(description="Reproduce Mona's public NetUID 677 evidence without a wallet")
     current = parser.add_mutually_exclusive_group()
     current.add_argument("--preflight", action="store_true", help="read the finalized testnet experiment prerequisites once")
+    parser.add_argument("--replacement", action="store_true", help="require a sixth witness UID in --preflight")
     current.add_argument("--epoch-block", help="capture rows, consensus and incentives at a finalized epoch boundary")
     current.add_argument("--contrast-epochs", nargs=2, metavar=("CONTROL", "DEVIATION"))
     parser.add_argument("--deviator-uid", type=int)
@@ -335,6 +338,8 @@ def main():
     parser.add_argument("--application-block")
     parser.add_argument("--neuron-commit", type=Path, help="verify the SDK daemon's finalized commitment and optional application")
     args = parser.parse_args()
+    if args.replacement and not args.preflight:
+        parser.error("--replacement requires --preflight")
     if args.contrast_epochs and (args.deviator_uid is None or args.target_uid is None):
         parser.error("--contrast-epochs requires --deviator-uid and --target-uid")
     if ((args.preflight or args.epoch_block or args.contrast_epochs)
@@ -358,7 +363,7 @@ def main():
                 first, second = (epoch_snapshot(reader, proposal.subnet, block, now=now) for block in args.contrast_epochs)
                 result = contrast_epochs(first, second, args.deviator_uid, args.target_uid)
             else:
-                result = (preflight(reader, proposal.subnet, now=now) if args.preflight
+                result = (preflight(reader, proposal.subnet, now=now, replacement=args.replacement) if args.preflight
                           else epoch_snapshot(reader, proposal.subnet, args.epoch_block, now=now))
         except ProtocolError as error:
             result = {"netuid": NETUID, "error": str(error), "acceptance_verified": False}

@@ -25,6 +25,7 @@ from mona_subnet.neuron_chain import (GENESIS, TESTNET, CapacityApplication, run
 from mona_subnet.neurons import _exclusive
 from mona_subnet.pilot import PilotFinance, PilotRelease, PilotRun, PilotTerms, pilot_receipt_id, replay_pilot
 from mona_subnet.protocol import CandidateOpening, ReleaseCore, candidate_commitment
+from mona_subnet.replacement import ReplacementBundle, replay_replacement
 from mona_subnet.scoring import verify_report
 from mona_subnet.verdict import Outcome
 from mona_subnet.chain import (CapacityMiner, SubstrateReader, WeightProposal, observe_capacity_weights,
@@ -161,6 +162,12 @@ def _parser() -> ArgumentParser:
     control = allocation.add_mutually_exclusive_group(required=True)
     control.add_argument("--mode", choices=MODES)
     control.add_argument("--trace", type=Path, help="compare both arms on the same timing model input")
+    replacement = commands.add_parser("replacement", help="replay a pre-pinned standby handoff in shadow mode")
+    replacement.add_argument("--parent", type=Path, required=True)
+    replacement.add_argument("--bundle", type=Path, required=True)
+    replacement.add_argument("--intent", type=Path, required=True)
+    replacement.add_argument("--window-id", required=True)
+    replacement.add_argument("--child-policy-id", required=True)
     pilot = commands.add_parser("pilot", help="sign and replay reviewed pilot evidence without collecting payments")
     actions = pilot.add_subparsers(dest="action", required=True)
     terms_id = actions.add_parser("terms-id")
@@ -467,6 +474,14 @@ def main(argv: list[str] | None = None) -> int:
             return _shared_receipt(args)
         if args.command == "pilot":
             _pilot(args)
+            return 0
+        if args.command == "replacement":
+            parent = decode_record(SharedPolicy, bounded_read(args.parent))
+            bundle = decode_record(ReplacementBundle, bounded_read(args.bundle))
+            intent = Envelope.from_bytes(bounded_read(args.intent))
+            result = replay_replacement(parent, bundle, intent, expected_window_id=args.window_id,
+                                        expected_child_id=args.child_policy_id)
+            sys.stdout.buffer.write(canonical({"mode": "SHADOW_ONLY", **asdict(result)}))
             return 0
         if args.command == "booking":
             policy = decode_record(SharedPolicy, bounded_read(args.policy))

@@ -6,7 +6,7 @@
 
 The first intended users are operators running Python validator fleets with a repeatable pure-Python release artifact and a reviewable build recipe. A proposed route to market is a shadow-mode pilot in an operator's release CI, followed by opt-in promotion and fleet inventory; adoption and willingness to pay are **unverified**. A proposed revenue source is an operator-paid guard and signed-evidence retention service. It is not funded by current customers, and no emission return or unit economics are claimed.
 
-A subnet could coordinate independent builders not governed by one operator and reward correctness, speed, and reliability. The existing centralized scheduler comparison is the relevant control: three equivalent replicas matched every one of 40 paired outcomes on one host. A centralized deployment is a reasonable choice under that failure model. Repeat the study across independent administrative domains before claiming a subnet advantage. The current packaging scope bounds per-release work, but throughput and cross-host operating costs are not measured.
+A subnet could maintain replacement build capacity across independent operators without each fleet contracting a new verifier. Three centralized replicas matched every one of 40 paired outcomes on one host, so the current evidence doesn't establish that advantage. The [proposed standby design](bittensor-advantage.md) puts Mona against an adaptive federation that can also replace and reward builders, not just against static rotation. Throughput and cross-host operating costs are not measured.
 
 ## Rubric map
 

@@ -29,6 +29,8 @@ from mona_subnet.pilot import (COST_CATEGORIES, PilotCost, PilotFinance, PilotRe
                                pilot_receipt_id, replay_pilot)
 from mona_subnet.protocol import (BuildEvidence, CandidateOpening, WitnessCommit, WitnessReveal, WitnessSeat,
                                  candidate_commitment, witness_commitment)
+from mona_subnet.replacement import (GroupControl, ReplacementBundle, ReplacementClaim, ShadowWindow, StandbyOffer,
+                                     Withdrawal, replay_replacement, shadow_child)
 from mona_subnet.shared_receipts import (KeyPin, SharedIntent, SharedPolicy, SharedReceipt, SharedTranscript,
                                         attest_transcript, build_key, verify_receipt)
 from mona_subnet.shared_status import CertifiedStatus, StatusCheckpoint, status_lineage
@@ -241,7 +243,114 @@ def test_publisher_seal_is_durable_and_opening_is_embargoed(shared, tmp_path, mo
     assert cli.main(opening) == 0 and CANDIDATE.encode() in capsysbinary.readouterr().out
 
 
-def test_three_notaries_collect_and_replay_one_shared_round(shared, tmp_path, monkeypatch):
+def shadow_handoff(parent, core, keys, *, missed=False, artifact=CANDIDATE, change_offer=None, change_claim=None):
+    standby = WitnessSeat("00-standby", "group-f", "builder-f", "workflow-f")
+    for issuer in (standby.participant, standby.workflow):
+        if issuer not in keys:
+            keys[issuer] = Ed25519PrivateKey.generate()
+
+    def pin(issuer):
+        return KeyPin(issuer, keys[issuer].public_key().public_bytes_raw().hex())
+
+    departing = parent.seats[0]
+    core = replace(core, round_id="release-after-withdrawal")
+    controls = tuple(GroupControl(seat.group, f"domain-{seat.group}", f"hotkey-{seat.group}") for seat in parent.seats)
+    window = ShadowWindow(parent.id, core.round_id, build_key(parent, SharedIntent(core, CANDIDATE)),
+                          core.frozen_at - 10, core.frozen_at, core.reveal_close, 100, controls)
+    offer = StandbyOffer(window.id, standby, GroupControl(standby.group, "standby-domain", "standby-hotkey"),
+                         pin(standby.participant), pin(standby.workflow), core.frozen_at - 20, core.reveal_close,
+                         25, 75, hashed("isolated audit reference"))
+    if change_offer:
+        offer = change_offer(offer, window)
+    child = shadow_child(parent, window, offer, departing.seat_id)
+    core = replace(core, policy_version=child.version, roster_id=child.roster_id, policy_digest=child.id)
+    sealed = candidate_commitment(core, artifact, hashed("replicated-publisher"))
+    intent = sign(SharedIntent(core, sealed), child.publisher, keys[child.publisher].sign)
+    observed = window.readiness_deadline
+    withdrawal = sign(Withdrawal(window.id, departing.seat_id, observed), departing.participant,
+                      keys[departing.participant].sign)
+    trigger = ("", hashed("readiness journal")) if missed else (withdrawal.id, "")
+    claim = ReplacementClaim(window.id, offer.id, departing.seat_id, *trigger, child.id, intent.id, observed + 1)
+    if change_claim:
+        claim = change_claim(claim, window)
+    approvals = tuple(sign(claim, notary, keys[notary].sign) for notary in parent.notaries[:3])
+    bundle = ReplacementBundle(window, offer, sign(offer, standby.participant, keys[standby.participant].sign),
+                               sign(offer, standby.workflow, keys[standby.workflow].sign),
+                               () if missed else (withdrawal,), approvals)
+    return bundle, child, core, intent
+
+
+def test_signed_standby_withdrawal_is_bound_to_one_intent(shared):
+    parent, core, keys, _ = shared
+    bundle, child, new_core, intent = shadow_handoff(parent, core, keys)
+    pins = {"expected_window_id": bundle.window.id, "expected_child_id": child.id}
+    replay = replay_replacement(parent, bundle, intent, **pins)
+    assert replay.intent_id == intent.id and replay.policy == child
+    sibling = sign(SharedIntent(new_core, DIFFERENT), child.publisher, keys[child.publisher].sign)
+    with pytest.raises(ProtocolError, match="WRONG_REPLACEMENT_INTENT"):
+        replay_replacement(parent, bundle, sibling, **pins)
+
+
+@pytest.mark.parametrize("fault,reason", [
+    ("standby-expired", "STANDBY_RESERVATION_NOT_LIVE"),
+    ("late-approval", "STANDBY_RESERVATION_NOT_LIVE"),
+    ("over-budget", "STANDBY_BUDGET_EXCEEDED"),
+    ("same-control", "STANDBY_CONTROL_REUSED"),
+    ("readiness-not-due", "READINESS_DEADLINE_NOT_MISSED"),
+    ("replayed-release", "WRONG_REPLACEMENT_INTENT"),
+    ("replayed-withdrawal", "WRONG_SEAT_WITHDRAWAL"),
+    ("missing-workflow", "STANDBY_ROLE_MISMATCH"),
+    ("standby-forgery", "BAD_SIGNATURE"),
+    ("two-notaries", "NOTARY_QUORUM_REQUIRED"),
+    ("notary-disagreement", "REPLACEMENT_NOTARY_DISAGREEMENT"),
+    ("foreign-child-pin", "UNAPPROVED_REPLACEMENT_POLICY"),
+])
+def test_standby_handoff_refuses_unapproved_or_unavailable_capacity(shared, fault, reason):
+    parent, core, keys, _ = shared
+    changes = {
+        "standby-expired": lambda offer, window: replace(offer, reserved_until=window.reveal_close - 1),
+        "over-budget": lambda offer, window: replace(offer, work_micros=76),
+        "same-control": lambda offer, window: replace(offer, control=replace(offer.control,
+                                                                            domain=window.controls[0].domain)),
+    }
+    claim_changes = {
+        "late-approval": lambda claim, window: replace(claim, certified_at=window.frozen_at),
+        "readiness-not-due": lambda claim, window: replace(claim, certified_at=window.readiness_deadline - 1),
+    }
+    with pytest.raises(ProtocolError, match=reason):
+        bundle, child, new_core, intent = shadow_handoff(parent, core, keys, missed=fault == "readiness-not-due",
+                                                         change_offer=changes.get(fault), change_claim=claim_changes.get(fault))
+        if fault == "replayed-release":
+            new_core = replace(new_core, round_id="different-release")
+            intent = sign(SharedIntent(new_core, CANDIDATE), child.publisher, keys[child.publisher].sign)
+        if fault == "missing-workflow":
+            bundle = replace(bundle, workflow=bundle.participant)
+        if fault == "standby-forgery":
+            bundle = replace(bundle, workflow=replace(bundle.workflow, signature=bundle.participant.signature))
+        if fault == "two-notaries":
+            bundle = replace(bundle, approvals=bundle.approvals[:2])
+        if fault in ("notary-disagreement", "replayed-withdrawal"):
+            delegates = bundle.approvals
+            claim = parent.verify(delegates[0], ReplacementClaim)
+            if fault == "replayed-withdrawal":
+                seat = parent.seats[0]
+                old = Withdrawal(hashed("previous-window"), seat.seat_id, claim.certified_at - 1)
+                withdrawal = sign(old, seat.participant, keys[seat.participant].sign)
+                claim = replace(claim, withdrawal_id=withdrawal.id)
+                changed = tuple(sign(claim, item.issuer, keys[item.issuer].sign) for item in delegates)
+                bundle = replace(bundle, withdrawals=(withdrawal,), approvals=changed)
+            else:
+                issuer = delegates[-1].issuer
+                altered = sign(replace(claim, certified_at=claim.certified_at + 1), issuer, keys[issuer].sign)
+                bundle = replace(bundle, approvals=(*delegates[:-1], altered))
+        child_id = DIFFERENT if fault == "foreign-child-pin" else child.id
+        replay_replacement(parent, bundle, intent, expected_window_id=bundle.window.id, expected_child_id=child_id)
+
+
+@pytest.mark.parametrize("replacement", [False, True], ids=["fixed-roster", "standby-handoff"])
+def test_three_notaries_collect_and_replay_one_shared_round(shared, tmp_path, monkeypatch, capsysbinary, replacement):
+    from mona import cli
+
     policy, core, keys, _ = shared
     source = Path(__file__).resolve().parents[1] / "examples" / "rebuild-proof"
     inputs = ("mona_release_fixture/__init__.py", "pyproject.toml")
@@ -251,9 +360,32 @@ def test_three_notaries_collect_and_replay_one_shared_round(shared, tmp_path, mo
     artifact = ORIGINAL if actual else CANDIDATE
     core = replace(core, source_bundle=spec.source_bundle, recipe=RECIPE, build_inputs=spec.build_inputs,
                    toolchain=toolchain_id())
+    parent = policy
+    if replacement:
+        bundle, policy, core, certified_intent = shadow_handoff(parent, core, keys, missed=True, artifact=artifact)
     nonce = hashed("replicated-publisher")
     intent = SharedIntent(core, candidate_commitment(core, artifact, nonce))
     envelope = sign(intent, policy.publisher, keys[policy.publisher].sign)
+    if replacement:
+        assert envelope == certified_intent
+        for name, data in (("parent", canonical(asdict(parent))), ("replacement", canonical(asdict(bundle))),
+                           ("child-intent", envelope.to_bytes())):
+            (tmp_path / name).write_bytes(data)
+        command = ["replacement", "--parent", str(tmp_path / "parent"), "--bundle", str(tmp_path / "replacement"),
+                   "--intent", str(tmp_path / "child-intent"), "--window-id", bundle.window.id,
+                   "--child-policy-id", policy.id]
+        outputs = []
+        for fleet in ("fleet-a", "fleet-b"):
+            assert cli.main(command) == 0
+            outputs.append(capsysbinary.readouterr().out)
+            (tmp_path / f"{fleet}.json").write_bytes(canonical(json.loads(outputs[-1])["policy"]))
+        assert outputs[0] == outputs[1]
+        shadow = json.loads(outputs[0])
+        assert (shadow["mode"], shadow["maximum_micros"], shadow["reservation_id"]) == ("SHADOW_ONLY", 100, bundle.offer.id)
+        assert policy.seats[0] == bundle.offer.seat and parent.seats[0] not in policy.seats
+        parent_head = StatusCheckpoint(parent.id, 1, "", core.frozen_at, core.expires_at, (artifact,))
+        with pytest.raises(ProtocolError, match="WRONG_SHARED_STATUS_POLICY"):
+            status_lineage(policy, (status_certificate(parent, keys, parent_head),), now=core.reveal_close)
     opening = sign(CandidateOpening(envelope.id, artifact, nonce), policy.publisher, keys[policy.publisher].sign)
     plan_dir = tmp_path / "plan"
     plan_dir.mkdir()
@@ -281,12 +413,12 @@ def test_three_notaries_collect_and_replay_one_shared_round(shared, tmp_path, mo
         return wheel
 
     runner = neurons.isolated_build if actual else fixture_build
-    build_calls = 0
+    built_wheels = []
 
     def counted_build(*args, **kwargs):
-        nonlocal build_calls
-        build_calls += 1
-        return runner(*args, **kwargs)
+        wheel = runner(*args, **kwargs)
+        built_wheels.append(wheel.read_bytes())
+        return wheel
 
     monkeypatch.setattr(neurons, "isolated_build", counted_build)
     clocks = [Clock(core.frozen_at + offset) for offset in (1, 2, 3)]
@@ -303,16 +435,16 @@ def test_three_notaries_collect_and_replay_one_shared_round(shared, tmp_path, mo
     for directory in directories:
         directory.mkdir()
 
-    for replacement in (replace(quote, build_key=DIFFERENT), replace(quote, intent_id=DIFFERENT),
-                        replace(quote, deadline=quote.deadline + 1)):
+    for invalid_quote in (replace(quote, build_key=DIFFERENT), replace(quote, intent_id=DIFFERENT),
+                          replace(quote, deadline=quote.deadline + 1)):
         with pytest.raises(ProtocolError, match="UNBOOKED_CAPACITY_INTENT"):
             witness_round(clients[0], plan, envelope, policy.seats[0].seat_id, tmp_path / "refuse",
                           clock=witness_clock, signer=signer, build_timeout=20,
-                          capacity=replace(capacity, assignments=(replacement,)))
+                          capacity=replace(capacity, assignments=(invalid_quote,)))
     witness_round(clients[0], plan, envelope, policy.seats[3].seat_id, tmp_path / "reserve",
                   clock=witness_clock, signer=signer, build_timeout=20, capacity=capacity, allocation=ranking)
     assert not (tmp_path / "reserve").exists()
-    assert build_calls == 0 and not (tmp_path / "refuse").exists()
+    assert not built_wheels and not (tmp_path / "refuse").exists()
 
     def deliver():
         for seat in policy.seats[:3]:
@@ -339,8 +471,24 @@ def test_three_notaries_collect_and_replay_one_shared_round(shared, tmp_path, mo
     raw = [(directory / "transcript.json").read_bytes() for directory in directories]
     assert raw[0] == raw[1] == raw[2]
     receipt = SharedReceipt(decode_record(SharedTranscript, raw[0]), attestations)
-    assert build_calls == 3
+    assert len(built_wheels) == 3
     assert verify_receipt(policy, receipt, expected_build_key=key, now=core.reveal_close).status == "MATCH"
+    if replacement:
+        assert not (tmp_path / parent.seats[0].seat_id).exists()
+        assert (tmp_path / bundle.offer.seat.seat_id).exists()
+        receipt_path = tmp_path / "receipt.json"
+        receipt_path.write_bytes(canonical(asdict(receipt)))
+        for fleet in ("fleet-a", "fleet-b"):
+            wheel = tmp_path / fleet / core.target.filename
+            wheel.parent.mkdir()
+            wheel.write_bytes(built_wheels[0])
+            command = ["receipt", "--policy", str(tmp_path / f"{fleet}.json"), "verify", "--receipt", str(receipt_path),
+                       "--build-key", key, "--wheel", str(wheel)]
+            assert cli.main(command) == 0
+            assert json.loads(capsysbinary.readouterr().out)["transcript_id"] == receipt.transcript.id
+        wheel.write_bytes(wheel.read_bytes() + b"changed")
+        assert cli.main(command) == 10
+        assert json.loads(capsysbinary.readouterr().out)["reason"] == "STAGED_DIGEST_MISMATCH"
     assert shared_notary_round(plan, envelope, directories[0], port=ports[0], clock=clocks[0], signer=signer,
                                notary=policy.notaries[0]) == attestations[0]
 

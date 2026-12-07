@@ -62,6 +62,8 @@ Use the [pilot booking runbook](docs/pilot-booking.md) to turn fleet-signed dema
 
 The [acceptance replay runbook](docs/acceptance-replay.md) covers matched launch-order testing, finalized validator agreement, and signed pilot evidence. The local tests do not establish that those external gates have passed.
 
+The [shadow handoff](docs/bittensor-advantage.md#replay-the-shadow-handoff) replays one signed standby replacement. The adaptive federation comparison is designed, not measured.
+
 ## Operator Commands
 
 ```bash
