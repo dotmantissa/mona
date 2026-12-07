@@ -1,0 +1,37 @@
+{
+  "acceptance_verified": false,
+  "block": "4404ccb2fbab04b5529ca050012b8f56c50f8a84edcb142e0f37e6c576c2d031",
+  "blockers": [
+    {
+      "code": "INSUFFICIENT_VALIDATOR_PERMITS",
+      "missing": 2
+    },
+    {
+      "code": "INSUFFICIENT_NONVALIDATOR_UIDS",
+      "missing": 3
+    }
+  ],
+  "height": 8604935,
+  "netuid": 677,
+  "nonvalidator_uids": 2,
+  "observed_at": 1796601516,
+  "permitted_uids": [
+    0
+  ],
+  "runtime_spec_version": 499,
+  "settings": {
+    "CommitRevealWeightsEnabled": true,
+    "CommitRevealWeightsVersion": 4,
+    "LastEpochBlock": 8604898,
+    "MaxWeightsLimit": 65535,
+    "MinAllowedWeights": 1,
+    "PendingEpochAt": 0,
+    "RevealPeriodEpochs": 1,
+    "StakeThreshold": 0,
+    "SubnetEpochIndex": 14,
+    "Tempo": 360,
+    "WeightsSetRateLimit": 100,
+    "WeightsVersionKey": 0
+  },
+  "topology_and_settings_present": false
+}
