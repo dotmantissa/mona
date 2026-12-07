@@ -112,4 +112,6 @@ The test creates a temporary PM2 home and owned process, checks the actual PID a
 
 ## Acceptance Walkthrough
 
+[Watch Mona Demo](https://youtu.be/GhTcZHUXeG8) for an overview of the gate and Fleet Recall. The steps here reproduce the operator checks locally.
+
 Run `python -m pytest -v tests/test_operator.py` in the [locked test environment](../README.md#install-and-test). Add `MONA_TEST_PM2` as above to exercise PM2 itself. The run shows the signed `mona check` exit codes, exact matching-wheel promotion, a same-version mismatch held without restarting its peer, and signed recall of a formerly allowed release. Test identities are owned fixtures, not an independent pilot. For public chain evidence and its scope, see [Public Testnet](../README.md#public-testnet).

@@ -2,11 +2,17 @@
 
 ## Pitch
 
-**Mona** checks a Python release before a validator operator installs it. The publisher seals the candidate; enrolled witness groups rebuild from the pinned source before they can learn the candidate digest. Mona checks their signed evidence against a reference and verifies the exact staged artifacts against a Release Passport. If there is a mismatch or insufficient evidence, deployment does not proceed. Operators can opt into PM2 promotion and use signed inventory snapshots to locate affected releases after a revocation. Run `make demo` to see the two local services and the three recall classifications.
+**Mona** checks a Python release before a validator operator installs it. The publisher seals the candidate; enrolled witness groups rebuild from the pinned source before they can learn the candidate digest. Mona checks their signed evidence against a reference and verifies the exact staged artifacts against a Release Passport. If there is a mismatch or insufficient evidence, deployment does not proceed. Operators can opt into PM2 promotion and use signed inventory snapshots to locate affected releases after a revocation.
 
 The first intended users are operators running Python validator fleets with a repeatable pure-Python release artifact and a reviewable build recipe. A proposed route to market is a shadow-mode pilot in an operator's release CI, followed by opt-in promotion and fleet inventory; adoption and willingness to pay are **unverified**. A proposed revenue source is an operator-paid guard and signed-evidence retention service. It is not funded by current customers, and no emission return or unit economics are claimed.
 
 A subnet could maintain replacement build capacity across independent operators without each fleet contracting a new verifier. Three centralized replicas matched every one of 40 paired outcomes on one host, so the current evidence doesn't establish that advantage. The [proposed standby design](bittensor-advantage.md) puts Mona against an adaptive federation that can also replace and reward builders, not just against static rotation. Throughput and cross-host operating costs are not measured.
+
+## Demo and reproduction
+
+[Watch Mona Demo](https://youtu.be/GhTcZHUXeG8) for the exact rebuild, the `ALLOW`, `HOLD` and `UNKNOWN` decisions, local PM2 promotion, and signed Fleet Recall. Run `make demo` to reproduce the local checks; the [manifest](../demo/evidence/manifest.json) maps the captured output to its commands and hashes.
+
+The testnet segment shows identical score-derived weights applied for two project-operated validators on Bittensor NetUID `677` at [finalized block `8,608,870`](../evidence/chain.md#two-validator-capacity-agreement). In the same-host studies, Mona and the [centralized scheduler](results.md) each reached a timely valid quorum in 35/40 trials, and [adaptive federation](adaptive-results.md) tied both cases. The gate works locally; the testnet agreement does not establish a network or cost advantage.
 
 ## Rubric map
 
@@ -27,7 +33,7 @@ A subnet could maintain replacement build capacity across independent operators 
 - [x] Working prototype: `make demo`; [captured artifacts](../demo/evidence/manifest.json).
 - [x] Testnet deployment: Bittensor public testnet, NetUID `677`; use the [finalized two-validator application](../evidence/chain.md#two-validator-capacity-agreement), not a pending commit.
 - [x] Written pitch and [prior work disclosure](../README.md#public-testnet).
-- [ ] Demo video URL: **not published**. Record and link a walkthrough using the demo manifest and finalized receipt.
+- [x] Demo and pitch video: published and linked in [Demo and reproduction](#demo-and-reproduction).
 - [ ] Submit the above on HackQuest. This repository does not attest a submitted form.
 
 ## Limits

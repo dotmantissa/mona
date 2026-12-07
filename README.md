@@ -2,6 +2,8 @@
 
 Mona is a release gate for Python services, designed for Bittensor validator operators. It binds an authorized publisher's sealed release intent to the exact staged wheel and requires two eligible witness groups to reproduce those bytes against a separate reference build. `ALLOW` authorizes one install plan; `HOLD` and `UNKNOWN` do not promote. Optional PM2 promotion confirms the running release, and Fleet Recall finds installations matching signed revocations. Reproducibility is evidence about the build, not proof that the source is safe.
 
+**2026 Bittensor Global Hackathon · Track 1 (Build a Subnet):** [Watch Mona Demo](https://youtu.be/GhTcZHUXeG8) · [Submission and evidence](docs/submission.md)
+
 ## Verified claims
 
 | Claim | Evidence | Reproduction | Status |

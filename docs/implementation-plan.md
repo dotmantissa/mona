@@ -142,7 +142,15 @@ Use only owned or authorized deployment environments, real benign registry metad
 
 ## 7. Schedule, cuts and first pull requests
 
-Dates are Lagos time. HackQuest's December 6 proposal and December 22 working-prototype checkpoints close at **16:59 Lagos**; final submission closes **January 12, 2027 at 16:59 Lagos** (15:59 UTC / 23:59 UTC+8). See the [official schedule and Track 1 requirements](https://www.hackquest.io/hackathons/2026-Bittensor-Global-Hackathon?tab=schedule). No checkpoint receipt or deployment is assumed.
+These windows from the [official HackQuest schedule](https://www.hackquest.io/hackathons/2026-Bittensor-Global-Hackathon?tab=schedule) are in Lagos time (UTC+1):
+
+| Checkpoint | Opens | Closes |
+| --- | --- | --- |
+| Project Proposal | November 30, 2026 at 17:00 | December 9, 2026 at 16:59 |
+| Working Prototype | December 13, 2026 at 17:00 | December 22, 2026 at 16:59 |
+| Final Submission | January 10, 2027 at 17:00 | January 12, 2027 at 16:59 |
+
+The roadmap below records targets, not filings. See [Demo and reproduction](submission.md#demo-and-reproduction) for the published walkthrough and current testnet evidence.
 
 | Target | Work and exit criterion |
 | --- | --- |
