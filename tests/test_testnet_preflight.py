@@ -13,14 +13,18 @@ NOW = 1_796_599_308
 SUBNET = SubnetInstance(audit_testnet.GENESIS, 677, "cc" * 32)
 
 
-@pytest.mark.parametrize("permits,version,replacement,expected_codes", [
-    ([True, False, False], 4, False, ["INSUFFICIENT_VALIDATOR_PERMITS", "INSUFFICIENT_NONVALIDATOR_UIDS"]),
-    ([True] * 3 + [False] * 5, 4, False, []),
-    ([True] * 3 + [False] * 5, 5, False, ["UNSUPPORTED_COMMIT_REVEAL_CONFIGURATION"]),
-    ([True] * 3 + [False] * 5, 4, True, ["INSUFFICIENT_NONVALIDATOR_UIDS"]),
-    ([True] * 3 + [False] * 6, 4, True, []),
+@pytest.mark.parametrize("permits,version,replacement,agreement_only,expected_codes", [
+    ([True, False, False], 4, False, False, ["INSUFFICIENT_VALIDATOR_PERMITS", "INSUFFICIENT_NONVALIDATOR_UIDS"]),
+    ([True] * 3 + [False] * 5, 4, False, False, []),
+    ([True] * 3 + [False] * 5, 5, False, False, ["UNSUPPORTED_COMMIT_REVEAL_CONFIGURATION"]),
+    ([True] * 3 + [False] * 5, 4, True, False, ["INSUFFICIENT_NONVALIDATOR_UIDS"]),
+    ([True] * 3 + [False] * 6, 4, True, False, []),
+    ([True] * 2 + [False] * 6, 4, True, False, ["INSUFFICIENT_VALIDATOR_PERMITS"]),
+    ([True] * 2 + [False] * 6, 4, True, True, []),
+    ([True] + [False] * 6, 4, True, True, ["INSUFFICIENT_VALIDATOR_PERMITS"]),
 ])
-def test_preflight_reads_one_block_and_never_claims_acceptance(monkeypatch, permits, version, replacement, expected_codes):
+def test_preflight_reads_one_block_and_never_claims_acceptance(monkeypatch, permits, version, replacement,
+                                                              agreement_only, expected_codes):
     def finalized(reader, subnet, now, max_age):
         assert subnet == SUBNET and now == NOW and max_age == 180
         return SimpleNamespace(block=BLOCK, height=8604751, observed_at=now)
@@ -47,8 +51,9 @@ def test_preflight_reads_one_block_and_never_claims_acceptance(monkeypatch, perm
             return {"result": {"specVersion": 499}}
 
     monkeypatch.setattr(audit_testnet, "finalized_subnet", finalized)
-    receipt = audit_testnet.preflight(Reader(), SUBNET, now=NOW, replacement=replacement)
+    receipt = audit_testnet.preflight(Reader(), SUBNET, now=NOW, replacement=replacement, agreement_only=agreement_only)
     assert receipt["required_witness_slots"] == (6 if replacement else 5)
+    assert receipt["required_validator_permits"] == (2 if agreement_only else 3)
     assert [entry["code"] for entry in receipt["blockers"]] == expected_codes
     assert receipt["topology_and_settings_present"] is (not expected_codes)
     assert receipt["acceptance_verified"] is False

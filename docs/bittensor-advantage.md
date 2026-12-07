@@ -18,6 +18,8 @@ The first buyer is an operator running several Python validator services with re
 
 ## How to prove it
 
+The [matched engineering drill](adaptive-results.md) tied both local pairs. This is a functional control, not the independent economic comparison below.
+
 Keep the historical control and registered study intact. Preregister a separate turnover comparison before collecting qualifying results. Use a short, declared engineering rehearsal to estimate cost and observed discordance, then freeze the sample size, cutoffs, incident schedule and analysis; do not count rehearsal data in the final comparison.
 
 | Arm | What it can do |
@@ -30,7 +32,7 @@ Hold the release corpus, approval policy, 3-of-5 quorum, caches, initial capacit
 
 - **Primary buyer metric:** all-in dollars per timely correct receipt in clean turnover windows. Count a receipt once per release window, only if both fleets verify it and reach the expected decision by the deadline. Overruns, late results and `UNKNOWN` don't qualify, but still cost money. Separately report whether a modified candidate gets held, time to restore five eligible booked groups, and normal-operation latency and costs. Include qualification, standby, compute, notaries, settlement, egress, and support.
 - **Proposed win gate:** against adaptive federation, at least **15% lower fully loaded cost per timely correct receipt in clean turnover windows**, with no fewer timely correct receipts, nonzero denominators, and no observed unsafe approval in any arm used to support the claim. Require the predeclared uncertainty interval to exclude no cost improvement; report paired outcomes and uncertainty clustered by operator or turnover event. Freeze the final plan before data. If adaptive federation ties, don't claim a Bittensor cost edge even if Mona beats static rotation.
-- **Independent live gate:** demonstrate score-derived application by separately controlled permitted validators, then run the consented control/deviation epoch on NetUID `677`. Verify finalized permits, active stake, threshold, UID mapping, and rows against the same pinned inputs. The current [external acceptance handoff](acceptance-handoff.md#live-multi-validator-acceptance) is the starting procedure. Include the sixth miner UID before claiming a live replacement onto that miner, not merely a replay against a fixed set. If only testnet rewards are available, report chain enforcement separately from economic causality.
+- **Independent live gate:** demonstrate score-derived application by at least two separately controlled permitted validators on NetUID `677`. Verify finalized permits, activity, UID mapping, and rows against the same pinned inputs. The [external acceptance handoff](acceptance-handoff.md#live-multi-validator-acceptance) separates this from the optional three-validator control/deviation diagnostic. Include the sixth miner UID before claiming a live replacement onto that miner, not merely a replay against a fixed set. If only testnet rewards are available, report chain enforcement separately from economic causality.
 - **Commercial gate:** two unrelated fleets use the same receipt on each of two distinct scheduled releases, with at least one unrelated buyer paying a settled fee for delivered work. Publish consented evidence of net revenue and all-in cost, including standby and any project subsidy, with emissions excluded from customer revenue. Two releases show repeat use, not renewal.
 
 ## Build order
@@ -51,7 +53,7 @@ Hold the release corpus, approval policy, 3-of-5 quorum, caches, initial capacit
 mona replacement --parent parent.json --bundle replacement.json \
   --intent child-intent.json --window-id "$WINDOW_ID" --child-policy-id "$CHILD_POLICY_ID"
 MONA_TEST_SHARED_REAL=1 python -m pytest -q tests/test_shared_receipts.py -k standby
-timeout 55s python scripts/audit_testnet.py --preflight --replacement
+timeout 55s python scripts/audit_testnet.py --preflight --replacement --agreement-only
 ```
 
-`replacement.json` is the canonical `ReplacementBundle`. Output is `SHADOW_ONLY`, with the derived policy, stable slot ID, maximum incremental standby obligation in USD micros, and signed intent ID. It does not lock inventory across windows, pay anyone, start a daemon, change weights, or migrate revocations. Use only the independently pinned child policy with the read-only `mona receipt verify` flow; do not repoint a production gate to the shadow policy. The preflight requires three permitted validators and six nonvalidator UIDs; even a passing count is not deployment or acceptance.
+`replacement.json` is the canonical `ReplacementBundle`. Output is `SHADOW_ONLY`, with the derived policy, stable slot ID, maximum incremental standby obligation in USD micros, and signed intent ID. It does not lock inventory across windows, pay anyone, start a daemon, change weights, or migrate revocations. Use only the independently pinned child policy with the read-only `mona receipt verify` flow; do not repoint a production gate to the shadow policy. Agreement-only preflight requires two permitted validators and six nonvalidator UIDs; even a passing count is not deployment or acceptance.

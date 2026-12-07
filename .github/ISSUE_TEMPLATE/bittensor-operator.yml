@@ -1,0 +1,37 @@
+name: NetUID 677 operator or fleet pilot signup
+description: Volunteer independent testnet capacity or a Python fleet shadow pilot.
+title: "NetUID 677 participation: "
+body:
+  - type: markdown
+    attributes:
+      value: This form is public. Share only public information. Never submit seeds, passwords, private keys, or billing records. Signup does not authorize chain writes, spending, or promotion.
+  - type: dropdown
+    id: role
+    attributes:
+      label: Role
+      options:
+        - Testnet validator
+        - Isolated witness builder or standby
+        - Transcript notary or release publisher
+        - Python fleet shadow pilot
+    validations:
+      required: true
+  - type: input
+    id: hotkey
+    attributes:
+      label: Public testnet hotkey, if applicable
+      description: State whether it is already registered on NetUID 677. A validator permit will be checked separately.
+  - type: textarea
+    id: availability
+    attributes:
+      label: Availability and fit
+      description: Describe your supported Linux build environment, validator availability, or upcoming Python release schedule. A short public description is enough.
+    validations:
+      required: true
+  - type: checkboxes
+    id: ownership
+    attributes:
+      label: Independent control
+      options:
+        - label: I control my own operator key and infrastructure or fleet deployment decisions, and can disclose any shared control to the reviewers.
+          required: true

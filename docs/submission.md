@@ -32,9 +32,8 @@ A subnet could maintain replacement build capacity across independent operators 
 
 ## Limits
 
-- Only one validator had a permit in the [finalized prerequisite snapshot](../evidence/validator-permits-677.json). Add one permitted validator to demonstrate agreement; add two to test a distinct deviator while preserving both witnesses. The current evidence cannot establish Yuma clipping.
-- The original divergent wheel and an independently provisioned four-host (or container) matrix are needed for the [cross-host reproducibility claim](../evidence/rebuild-toolchain.md).
-- Same-host demonstrations do not prove the absence of candidate-side vulnerabilities, independent controls, sustainable token economics, or operator demand. A rebuild match alone must not replace source review.
+- The [replacement rollout](acceptance-handoff.md#live-multi-validator-acceptance) needs current independently controlled roles and finalized score-derived rows. The historical single-validator application does not satisfy it. Legacy v2 and a separate clipping diagnostic are not submission gates.
+- The [adaptive federation drill](adaptive-results.md) tied both pairs. Same-host demonstrations do not establish independent control, sustainable token economics or operator demand. The release gate does not replace source review. There is no claimed four-host milestone.
 
 ## Final verification
 

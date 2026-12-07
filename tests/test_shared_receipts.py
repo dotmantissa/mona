@@ -20,9 +20,10 @@ from mona.revocations import RevocationState
 from mona_subnet import neuron_chain, neurons
 from mona_subnet.allocation import Allocation, TimingTrial, WorkerTiming, allocate, compare_allocation
 from mona_subnet.booking import FleetDemand, book_capacity, quote_id
-from mona_subnet.build_runner import FIXTURE_SOURCE_EPOCH, RECIPE, BuildSpec, SourceFile, toolchain_id
+from mona_subnet.build_runner import FIXTURE_SOURCE_EPOCH, RECIPE, BuildSpec, SourceFile, isolated_build, toolchain_id
 from mona_subnet.capacity import Assignment, CapacityPlan, CapacityProof, CapacityReceipt, GroupCapacity, audit_seal, capacity_proofs_id, settle_capacity
 from mona_subnet.chain import CapacityMiner, SubnetHead, RuntimeEvent, observe_capacity_weights, propose_capacity_weights
+from mona_subnet.federation import FederationApproval, approved_payables
 from mona_subnet.journal import Channel, RoundJournal, replay_snapshot
 from mona_subnet.neurons import RoundPlan, shared_notary_round, witness_round
 from mona_subnet.pilot import (COST_CATEGORIES, PilotCost, PilotFinance, PilotRelease, PilotRun, PilotTerms,
@@ -58,41 +59,45 @@ def shared(actors, tmp_path):
     core = replace(actors.trust.core, roster_id=policy.roster_id, policy_digest=policy.id, frozen_at=start,
                    commit_close=start + 100, reveal_close=start + 200, expires_at=start + 1200)
 
-    def round_receipt(outputs=(CANDIDATE,) * 3, *, wrong_toolchain=False, bad_opening=False, revision=""):
+    def round_receipt(outputs=(CANDIDATE,) * 3, *, wrong_toolchain=False, bad_opening=False, revision="",
+                      roster=policy, sealed=None, candidate=CANDIDATE, journal_name=""):
         def signed(message, issuer):
             return sign(message, issuer, keys[issuer].sign)
 
-        publisher_nonce = hashed("publisher secret")
-        release = replace(core, round_id=revision, source_bundle=hashed(revision)) if revision else core
-        intent = SharedIntent(release, candidate_commitment(release, CANDIDATE, publisher_nonce))
-        intent_envelope = signed(intent, "publisher")
-        path = tmp_path / (f"{revision}.sqlite3" if revision else "shared.sqlite3")
-        clock = Clock(start)
-        journal = RoundJournal(path, intent_envelope, policy, clock)
+        publisher_nonce = hashed("replicated-publisher" if sealed else "publisher secret")
+        release = roster.intent(sealed).core if sealed else (
+            replace(core, round_id=revision, source_bundle=hashed(revision)) if revision else core)
+        intent_envelope = sealed or signed(SharedIntent(release, candidate_commitment(release, candidate,
+                                                                                      publisher_nonce)), "publisher")
+        intent = roster.intent(intent_envelope)
+        path = tmp_path / f"{journal_name or revision or 'shared'}.sqlite3"
+        clock = Clock(release.frozen_at)
+        journal = RoundJournal(path, intent_envelope, roster, clock)
         reveals = []
-        for seat, output in zip(seats, outputs):
+        for seat, output in zip(roster.seats, outputs):
             nonce = hashed(seat.seat_id)
             commitment = witness_commitment(intent_envelope.id, seat, output, nonce)
             journal.submit(Channel.COMMIT, signed(WitnessCommit(intent_envelope.id, seat.seat_id, commitment),
                                                   seat.participant))
-            toolchain = hashed("drift") if wrong_toolchain and seat == seats[0] else core.toolchain
-            evidence = signed(BuildEvidence(intent_envelope.id, seat.seat_id, release.source_bundle, core.recipe,
-                                            core.build_inputs, toolchain, core.target, output, start + 500), seat.workflow)
+            toolchain = hashed("drift") if wrong_toolchain and seat == roster.seats[0] else release.toolchain
+            evidence = signed(BuildEvidence(intent_envelope.id, seat.seat_id, release.source_bundle, release.recipe,
+                                            release.build_inputs, toolchain, release.target, output,
+                                            release.frozen_at + 500), seat.workflow)
             reveal = signed(WitnessReveal(intent_envelope.id, seat.seat_id, output, nonce, evidence.id), seat.participant)
             reveals.append((reveal, evidence))
-        clock.now = core.commit_close
+        clock.now = release.commit_close
         journal.freeze_commits()
-        opening = CandidateOpening(intent_envelope.id, DIFFERENT if bad_opening else CANDIDATE, publisher_nonce)
+        opening = CandidateOpening(intent_envelope.id, DIFFERENT if bad_opening else candidate, publisher_nonce)
         journal.submit(Channel.CANDIDATE, signed(opening, "publisher"))
         for reveal, evidence in reveals:
             journal.submit(Channel.REVEAL, reveal, evidence)
-        clock.now = core.reveal_close
+        clock.now = release.reveal_close
         journal.snapshot()
-        snapshot = replay_snapshot(path, intent_envelope, policy, clock.now)
+        snapshot = replay_snapshot(path, intent_envelope, roster, clock.now)
         transcript = SharedTranscript.from_snapshot(intent_envelope, snapshot)
-        attestations = tuple(attest_transcript(policy, transcript, snapshot, issuer, keys[issuer].sign, now=clock.now)
+        attestations = tuple(attest_transcript(roster, transcript, snapshot, issuer, keys[issuer].sign, now=clock.now)
                              for issuer in notaries[1:])
-        return SharedReceipt(transcript, attestations), build_key(policy, intent), snapshot
+        return SharedReceipt(transcript, attestations), build_key(roster, intent), snapshot
 
     return policy, core, keys, round_receipt
 
@@ -495,6 +500,83 @@ def test_three_notaries_collect_and_replay_one_shared_round(shared, tmp_path, mo
 
 def status_certificate(policy, keys, checkpoint):
     return CertifiedStatus(tuple(sign(checkpoint, issuer, keys[issuer].sign) for issuer in policy.notaries[:3]))
+
+
+def test_matched_adaptive_federation_shadow(shared, tmp_path, capsysbinary):
+    from mona import cli
+
+    parent, core, keys, issue = shared
+    source = Path(__file__).resolve().parents[1] / "examples" / "rebuild-proof"
+    inputs = ("mona_release_fixture/__init__.py", "pyproject.toml")
+    spec = BuildSpec(tuple(SourceFile(name, sha256((source / name).read_bytes()).hexdigest()) for name in inputs),
+                     FIXTURE_SOURCE_EPOCH)
+    core = replace(core, source_bundle=spec.source_bundle, recipe=RECIPE, build_inputs=spec.build_inputs,
+                   toolchain=toolchain_id())
+    actual = os.environ.get("MONA_TEST_SHARED_REAL") == "1"
+    published = ORIGINAL if actual else CANDIDATE
+    captures = {}
+    case_arms = (("turnover", ("adaptive-federation", "mona")), ("digest-mismatch", ("mona", "adaptive-federation")))
+    for case, arms in case_arms:
+        candidate = published if case == "turnover" else DIFFERENT
+        window = core if case == "turnover" else replace(core, frozen_at=core.frozen_at + 1,
+                                                         reveal_close=core.reveal_close + 1)
+        bundle, child, release, intent = shadow_handoff(parent, window, keys, artifact=candidate)
+        key = bundle.window.build_key
+        quote = Assignment(key, intent.id, child.publisher, 1, release.reveal_close, "live", 10, "")
+        plan = CapacityPlan(child.id, 50, 1, (quote,))
+        history = allocation_history(child, release.frozen_at - 1, epoch=0)
+        order = allocate(plan, history, mode="performance", reserve_delay=5).orders[0].groups
+        captures[case] = {}
+        for arm in arms:
+            roster = replay_replacement(parent, bundle, intent, expected_window_id=bundle.window.id,
+                                        expected_child_id=child.id).policy
+            outputs = []
+            for group in order[:3]:
+                work = tmp_path / case / arm / group
+                work.mkdir(parents=True)
+                if actual:
+                    wheel = isolated_build(spec, release, source, work, timeout=20)
+                    outputs.append(sha256(wheel.read_bytes()).hexdigest())
+                else:
+                    outputs.append(CANDIDATE)
+            assert outputs == [published] * 3
+            assert order[:3] == tuple(seat.group for seat in roster.seats[:3])
+            receipt, _, _ = issue(outputs, roster=roster, sealed=intent, candidate=candidate,
+                                  journal_name=f"{case}-{arm}")
+            proof = (CapacityProof(key, receipt, ""),)
+            capacity = settle_capacity(roster, plan, proof, expected_plan_id=plan.id,
+                                       expected_proofs_id=capacity_proofs_id(proof), epoch=1, now=release.reveal_close)
+            if arm == "adaptive-federation":
+                approval = FederationApproval(roster.id, capacity.id)
+                votes = tuple(sign(approval, notary, keys[notary].sign) for notary in roster.notaries[:3])
+                assert approved_payables(roster, capacity, votes) == capacity.payables
+                with pytest.raises(ProtocolError, match="FEDERATION_QUORUM_REQUIRED"):
+                    approved_payables(roster, capacity, (votes[0], votes[0], votes[2]))
+                with pytest.raises(ProtocolError, match="FEDERATION_CAPACITY_RECEIPT_MISMATCH"):
+                    approved_payables(roster, replace(capacity, reserved_units=capacity.reserved_units + 1), votes)
+            verify_dir = tmp_path / case / arm
+            policy_path, receipt_path = verify_dir / "policy.json", verify_dir / "receipt.json"
+            policy_path.write_bytes(canonical(asdict(roster)))
+            receipt_path.write_bytes(canonical(asdict(receipt)))
+            returns = []
+            for fleet in ("fleet-a", "fleet-b"):
+                copy = verify_dir / fleet / release.target.filename
+                copy.parent.mkdir()
+                copy.write_bytes(wheel.read_bytes() if actual else WHEEL_BYTES)
+                code = cli.main(["receipt", "--policy", str(policy_path), "verify", "--receipt", str(receipt_path),
+                                 "--build-key", key, "--wheel", str(copy)])
+                assert code == (0 if case == "turnover" else 10)
+                returns.append(json.loads(capsysbinary.readouterr().out)["status"])
+            captures[case][arm] = {
+                "decision_statuses": returns, "builds": len(outputs), "reserved_units": capacity.reserved_units,
+                "credited_units": capacity.delivered_units, "transcript_id": receipt.transcript.id,
+            }
+        assert captures[case]["adaptive-federation"] == captures[case]["mona"]
+    capture = os.environ.get("MONA_ADAPTIVE_CAPTURE")
+    if capture:
+        assert actual, "capture requires real isolated builds"
+        Path(capture).write_bytes(canonical({"scope": "SAME_HOST_ENGINEERING_ONLY", "chain_writes": False,
+                                             "real_payments": False, "timed_service": False, "pairs": captures}))
 
 
 def test_status_floor_rejects_rollback_and_persists_a_certified_fork(shared, tmp_path):

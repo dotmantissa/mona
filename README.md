@@ -15,7 +15,7 @@ Mona is a release gate for Python services, designed for Bittensor validator ope
 | Byte-identical same-host rebuild and explicit toolchain mismatch refusal | [ZIP comparison](evidence/rebuild-toolchain.md) | `python examples/rebuild-proof/prove.py --zip-fingerprint` and `pytest -q tests/test_doctor.py` | VERIFIED (local) |
 | Both arms achieved 35/40 timely valid quorums, zero false approvals, and tied every matched fault case | [Results](docs/results.md) | `mona compare --study evidence/fault-study/study.json` | VERIFIED (local) |
 | Honest is the best tested unilateral response at baseline; modeled collusion can be profitable in the stress case | [Incentive model](docs/incentive-mechanism.md) | `mona simulate --seed 677 --rounds 500` and `mona simulate --seed 64 --rounds 100 --false-allow-bonus 1000000` | VERIFIED (simulation) |
-| Incentive v2 on chain, multi-validator Yuma clipping, four independent build hosts, production uptake or a network advantage | [Limits](docs/submission.md#limits) | Requires additional permitted validators, independent hosts/operators, or pilot evidence | NOT VERIFIED |
+| Mona and adaptive federation matched on standby replacement and digest mismatch, with equal reserved capacity | [Matched drill](docs/adaptive-results.md) | `MONA_TEST_SHARED_REAL=1 pytest -q tests/test_shared_receipts.py -k matched_adaptive` | VERIFIED (same host, no economic conclusion) |
 
 ## How it works
 
@@ -86,7 +86,6 @@ Run `mona doctor --pm2 /absolute/path/to/pm2` for a read-only runtime preflight 
 - The optional registry verifier checks cached PyPI attestations against a separately pinned GitHub publisher identity. A missing required proof does not become an allow.
 - `mona weights` proposes equal weights in legacy rounds and score-derived weights in versioned incentive rounds. Observation reconstructs the proposal from the signed report and original finalized block, then checks application events and the exact weight row at a later finalized block. **Neither command signs or submits transactions.** The [strict report modes](docs/operator.md#report-authorization) require additional endorsements or applied rows; multiple-validator Yuma acceptance is not verified.
 - `mona-witness` and `mona-validator` run the signed protocol over loopback by default. The [same-host acceptance run](evidence/neuron-local.jsonl) matched all 20 expected release decisions with real isolated builds and four process restarts after `SIGKILL`. The validator has an opt-in SDK path for public testnet submission. This local acceptance run made no chain writes.
-- Versioned incentive rounds award base credit only for a correct match, add bounded speed points, use a decayed history of verified rounds, and adjudicate signed reference challenges. [The incentive specification](docs/incentive-mechanism.md) gives the equations, reward limits, and modeled attacks. V2 incentive application is not verified on testnet.
 
 ## Public Testnet
 
@@ -96,7 +95,12 @@ See the [read-only testnet audit](evidence/chain.md) for canonical block and ext
 
 - **Owned acceptance:** Two project-operated witnesses (UIDs `1` and `2`) reproduced the staged wheel in a same-host round. Validator UID `0` [committed the report-derived weights at block `8,600,309`](https://polkadot.js.org/apps/?rpc=wss%3A%2F%2Ftest.finney.opentensor.ai%3A443#/explorer/query/0x0a5824ed2614a09a3cfcfed8b55daf8c03109942892b0ccf5499209bf0109a8b). The chain [revealed and applied both weights at block `8,600,584`](https://polkadot.js.org/apps/?rpc=wss%3A%2F%2Ftest.finney.opentensor.ai%3A443#/explorer/query/0xf0987218093ad938fa81a24d6493cc8a845448a380d4680971e5ab0d76c07a29); `mona weights observe` verified both finalized events and the exact row. This run was not an unattended neuron deployment.
 - **Automated validator:** A separate owned round using the packaged neurons finalized the SDK commitment at `8,600,719`. The chain revealed and applied both weights at `8,600,944`; the [read-only audit](evidence/chain.md#automated-validator-commitment) replays `mona weights observe` with the original signed report and checks attribution to this commitment.
-- **Not established:** Independent administration, live multi-validator agreement, or a benefit over centralized scheduling. In the [pre-registered 40-pair study](docs/results.md), both arms matched on every decision and missed the network-gain threshold.
+
+## Field Acceptance
+
+- **Current rollout:** The earlier single-validator rounds are live evidence for those rounds only. Independent standby replacement and score-derived application by multiple validators still need operator-controlled testnet roles. [Volunteer as an operator or pilot fleet](https://github.com/dotmantissa/mona/issues/new?template=bittensor-operator.yml) or see the [enrollment procedure](docs/acceptance-handoff.md#live-multi-validator-acceptance).
+- **Network advantage:** No measured advantage in the [centralized comparison](docs/results.md) or the [adaptive-federation engineering drill](docs/adaptive-results.md). The economic comparison still needs matched outside operators, measured costs, and comparable real rewards.
+- **Adoption:** A repeat paid pilot with independent Python fleets is the next commercial gate. Local promotion and recall demonstrations are not customer use.
 
 Operator code lives in `src/mona`; protocol, scoring, chain reads and comparison code live in `src/mona_subnet`. See the [submission and rubric map](docs/submission.md), [design and verification gates](docs/implementation-plan.md), and [owned wheel fixture](examples/rebuild-proof/README.md).
 
