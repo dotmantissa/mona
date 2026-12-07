@@ -62,7 +62,7 @@ Use the [pilot booking runbook](docs/pilot-booking.md) to turn fleet-signed dema
 
 The [acceptance replay runbook](docs/acceptance-replay.md) covers matched launch-order testing, finalized validator agreement, and signed pilot evidence. The local tests do not establish that those external gates have passed.
 
-The [shadow handoff](docs/bittensor-advantage.md#replay-the-shadow-handoff) replays one signed standby replacement. The adaptive federation comparison is designed, not measured.
+The [shadow handoff](docs/bittensor-advantage.md#replay-the-shadow-handoff) replays one signed standby replacement. The [same-host engineering drill](docs/adaptive-results.md) used real isolated builds: Mona and adaptive federation both returned `MATCH` after standby replacement and `MISMATCH` for the candidate digest mismatch. The [field comparison](docs/bittensor-advantage.md#how-to-prove-it) with independent operators and real rewards remains unmeasured; the local drill does not establish a network advantage.
 
 ## Operator Commands
 

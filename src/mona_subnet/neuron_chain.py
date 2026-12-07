@@ -24,6 +24,7 @@ SDK_VERSION = "11.3.8"
 CORE_VERSION = "0.1.15"
 MAX_HEAD_AGE = 180
 SCAN_BLOCKS = 32
+MIN_CAPACITY_VALIDATORS = 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,7 +76,8 @@ def verify_capacity_agreement(reader: SubstrateReader, subnet: SubnetInstance, r
         identifier(validator)
     enrolled = set(validators)
     signers = {item.submission.proposal.validator_hotkey for item in applications}
-    require(2 <= len(signers) == len(applications) <= len(enrolled) == len(validators) <= 8 and signers <= enrolled,
+    require(MIN_CAPACITY_VALIDATORS <= len(signers) == len(applications) <= len(enrolled) == len(validators) <= 8
+            and signers <= enrolled,
             "INSUFFICIENT_OR_UNENROLLED_CAPACITY_VALIDATORS")
     blocks = {item.application_block for item in applications}
     require(len(blocks) == 1, "CAPACITY_APPLICATIONS_DIFFER_IN_BLOCK")
@@ -258,7 +260,7 @@ def run_capacity_submission(reader, subnet: SubnetInstance, receipt: CapacityRec
         return "NO_ELIGIBLE_WEIGHTS"
     proposal = propose_capacity_weights(reader, subnet, receipt, validator, miners, now=clock(), max_age=MAX_HEAD_AGE)
     permits = reader.value("SubtensorModule", "ValidatorPermit", (subnet.netuid,), proposal.observed_block)
-    require(isinstance(permits, (list, tuple)) and sum(item is True for item in permits) >= 3,
+    require(isinstance(permits, (list, tuple)) and sum(item is True for item in permits) >= MIN_CAPACITY_VALIDATORS,
             "INSUFFICIENT_VALIDATOR_PERMITS")
     for miner in miners:
         uid = reader.value("SubtensorModule", "Uids", (subnet.netuid, miner.hotkey), proposal.observed_block)

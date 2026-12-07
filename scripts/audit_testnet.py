@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 import time
 
 from mona_subnet.chain import ChainUnavailable, SubstrateReader, WeightProposal, _subnet_at, finalized_subnet
-from mona_subnet.neuron_chain import Submission
+from mona_subnet.neuron_chain import MIN_CAPACITY_VALIDATORS, Submission
 from mona_subnet.wire import ProtocolError, canonical, decode_record, digest, framed_hash, require
 
 
@@ -46,7 +46,7 @@ def preflight(reader, subnet, *, now, replacement=False, agreement_only=False):
     permitted_uids = [uid for uid, permit in enumerate(permits) if permit]
     witness_slots = seats - len(permitted_uids)
     required_witness_slots = 6 if replacement else 5
-    required_validator_permits = 2 if agreement_only else 3
+    required_validator_permits = MIN_CAPACITY_VALIDATORS if agreement_only else 3
     blockers = []
     if len(permitted_uids) < required_validator_permits:
         blockers.append({"code": "INSUFFICIENT_VALIDATOR_PERMITS", "missing": required_validator_permits - len(permitted_uids)})

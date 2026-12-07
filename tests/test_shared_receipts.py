@@ -8,6 +8,7 @@ import socket
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import pytest
@@ -965,6 +966,30 @@ def test_capacity_weights_reconstruct_finalized_rows(shared, monkeypatch):
     empty = replace(receipt, groups=tuple(replace(group, score=0) for group in receipt.groups))
     with pytest.raises(ProtocolError, match="NO_CURRENT_CAPACITY_WEIGHTS"):
         propose_capacity_weights(reader, policy.subnet, empty, "validator", miners, now=now, max_age=180)
+
+
+@pytest.mark.parametrize("permits", [(True, False), (True, True)])
+def test_capacity_submission_uses_agreement_permit_minimum(shared, tmp_path, monkeypatch, permits):
+    policy, core, _, _ = shared
+    subnet = replace(policy.subnet, genesis=neuron_chain.GENESIS, netuid=677)
+    block = hashed("proposal origin")
+    proposal = SimpleNamespace(observed_block=block)
+    receipt = SimpleNamespace(groups=(SimpleNamespace(score=100),))
+    miner = CapacityMiner("group-a", "witness-hotkey")
+    reads = {"ValidatorPermit": (*permits, False), "Uids": 2, "Keys": miner.hotkey}
+    reader = SimpleNamespace(value=lambda pallet, item, keys, at: reads[item])
+    monkeypatch.setattr(neuron_chain, "propose_capacity_weights", lambda *args, **kwargs: proposal)
+    monkeypatch.setattr(neuron_chain, "_submission_version", lambda *args: None)
+
+    def reconcile():
+        return neuron_chain.run_capacity_submission(reader, subnet, receipt, "validator-a", (miner,), tmp_path,
+                                                    lambda: core.reveal_close)
+
+    if permits[1]:
+        assert reconcile() == "WAITING_FOR_NEXT_EPOCH_OR_RATE_LIMIT"
+    else:
+        with pytest.raises(ProtocolError, match="INSUFFICIENT_VALIDATOR_PERMITS"):
+            reconcile()
 
 
 def test_capacity_agreement_replays_two_attributed_finalized_rows(shared, monkeypatch):
