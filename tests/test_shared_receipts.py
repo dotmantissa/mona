@@ -1,6 +1,6 @@
 from dataclasses import asdict, replace
 from concurrent.futures import ThreadPoolExecutor
-from hashlib import sha256
+from hashlib import blake2b, sha256
 import json
 import os
 from pathlib import Path
@@ -17,11 +17,16 @@ from mona.models import Artifact, InstallPlan
 from mona.shared_gate import merge_recall_status, refresh_status, verify_shared_plan
 from mona.state import State
 from mona.revocations import RevocationState
+from mona_subnet import neuron_chain, neurons
+from mona_subnet.allocation import Allocation, TimingTrial, WorkerTiming, allocate, compare_allocation
+from mona_subnet.booking import FleetDemand, book_capacity, quote_id
 from mona_subnet.build_runner import FIXTURE_SOURCE_EPOCH, RECIPE, BuildSpec, SourceFile, toolchain_id
 from mona_subnet.capacity import Assignment, CapacityPlan, CapacityProof, CapacityReceipt, GroupCapacity, audit_seal, capacity_proofs_id, settle_capacity
 from mona_subnet.chain import CapacityMiner, SubnetHead, RuntimeEvent, observe_capacity_weights, propose_capacity_weights
 from mona_subnet.journal import Channel, RoundJournal, replay_snapshot
 from mona_subnet.neurons import RoundPlan, shared_notary_round, witness_round
+from mona_subnet.pilot import (COST_CATEGORIES, PilotCost, PilotFinance, PilotRelease, PilotRun, PilotTerms,
+                               pilot_receipt_id, replay_pilot)
 from mona_subnet.protocol import (BuildEvidence, CandidateOpening, WitnessCommit, WitnessReveal, WitnessSeat,
                                  candidate_commitment, witness_commitment)
 from mona_subnet.shared_receipts import (KeyPin, SharedIntent, SharedPolicy, SharedReceipt, SharedTranscript,
@@ -257,6 +262,15 @@ def test_three_notaries_collect_and_replay_one_shared_round(shared, tmp_path, mo
                        ("intent", envelope.to_bytes()), ("candidate", opening.to_bytes())):
         (plan_dir / f"{name}.json").write_bytes(data)
     plan = RoundPlan.read(plan_dir, policy)
+    key = build_key(policy, intent)
+    quote = Assignment(key, envelope.id, policy.publisher, 1, core.reveal_close, "live", 10, "")
+    cutoff = core.frozen_at - 1
+    pins, requests = fleet_demand(policy, quote, cutoff, 25)
+    booked = book_capacity(policy, (quote,), pins, requests, cutoff=cutoff, now=core.frozen_at,
+                           epoch_budget=50, publisher_quota=1)
+    capacity = booked.plan
+    assert capacity is not None and capacity.assignments == (quote,)
+    ranking = allocate(capacity, allocation_history(policy, cutoff - 1, epoch=0), mode="performance", reserve_delay=5)
 
     def signer(issuer, trust):
         return keys[issuer].sign
@@ -266,8 +280,15 @@ def test_three_notaries_collect_and_replay_one_shared_round(shared, tmp_path, mo
         wheel.write_bytes(WHEEL_BYTES)
         return wheel
 
-    if not actual:
-        monkeypatch.setattr("mona_subnet.neurons.isolated_build", fixture_build)
+    runner = neurons.isolated_build if actual else fixture_build
+    build_calls = 0
+
+    def counted_build(*args, **kwargs):
+        nonlocal build_calls
+        build_calls += 1
+        return runner(*args, **kwargs)
+
+    monkeypatch.setattr(neurons, "isolated_build", counted_build)
     clocks = [Clock(core.frozen_at + offset) for offset in (1, 2, 3)]
     witness_clock = Clock(core.frozen_at)
     listeners = [socket.socket() for _ in clocks]
@@ -282,11 +303,22 @@ def test_three_notaries_collect_and_replay_one_shared_round(shared, tmp_path, mo
     for directory in directories:
         directory.mkdir()
 
+    for replacement in (replace(quote, build_key=DIFFERENT), replace(quote, intent_id=DIFFERENT),
+                        replace(quote, deadline=quote.deadline + 1)):
+        with pytest.raises(ProtocolError, match="UNBOOKED_CAPACITY_INTENT"):
+            witness_round(clients[0], plan, envelope, policy.seats[0].seat_id, tmp_path / "refuse",
+                          clock=witness_clock, signer=signer, build_timeout=20,
+                          capacity=replace(capacity, assignments=(replacement,)))
+    witness_round(clients[0], plan, envelope, policy.seats[3].seat_id, tmp_path / "reserve",
+                  clock=witness_clock, signer=signer, build_timeout=20, capacity=capacity, allocation=ranking)
+    assert not (tmp_path / "reserve").exists()
+    assert build_calls == 0 and not (tmp_path / "refuse").exists()
+
     def deliver():
         for seat in policy.seats[:3]:
             for client in clients:
                 witness_round(client, plan, envelope, seat.seat_id, tmp_path / seat.seat_id,
-                              clock=witness_clock, signer=signer, build_timeout=20)
+                              clock=witness_clock, signer=signer, build_timeout=20, capacity=capacity, allocation=ranking)
 
     with ThreadPoolExecutor(max_workers=3) as threads:
         rounds = [threads.submit(shared_notary_round, plan, envelope, directory, port=port,
@@ -307,7 +339,8 @@ def test_three_notaries_collect_and_replay_one_shared_round(shared, tmp_path, mo
     raw = [(directory / "transcript.json").read_bytes() for directory in directories]
     assert raw[0] == raw[1] == raw[2]
     receipt = SharedReceipt(decode_record(SharedTranscript, raw[0]), attestations)
-    assert verify_receipt(policy, receipt, expected_build_key=build_key(policy, intent), now=core.reveal_close).status == "MATCH"
+    assert build_calls == 3
+    assert verify_receipt(policy, receipt, expected_build_key=key, now=core.reveal_close).status == "MATCH"
     assert shared_notary_round(plan, envelope, directories[0], port=ports[0], clock=clocks[0], signer=signer,
                                notary=policy.notaries[0]) == attestations[0]
 
@@ -379,7 +412,219 @@ def test_status_signer_replays_identically_but_cannot_sign_sibling(shared, tmp_p
     assert cli.main(command) == 2 and b"SHARED_STATUS_FORK" in capsysbinary.readouterr().out
 
 
-def test_capacity_scores_from_frozen_reservations_and_replay_is_idempotent(shared):
+def fleet_demand(policy, quote, cutoff, count):
+    pins, requests = [], []
+    for number in range(count):
+        fleet = f"fleet-{number:02d}"
+        key = Ed25519PrivateKey.generate()
+        pins.append(KeyPin(fleet, key.public_key().public_bytes_raw().hex()))
+        requests.append(sign(FleetDemand(policy.id, quote_id(quote), cutoff), fleet, key.sign))
+    return tuple(pins), tuple(requests)
+
+
+def allocation_history(policy, closed, *, epoch=1):
+    groups = tuple(GroupCapacity(seat.group, 1, 1, 1, 1, 1, 100 - index)
+                   for index, seat in enumerate(policy.seats))
+    return CapacityReceipt(hashed("history plan"), hashed("history proofs"), epoch, closed, 50, 30, groups, ())
+
+
+def test_allocation_preserves_matched_control_wins_losses_and_ties(shared):
+    policy, core, _, _ = shared
+    history = allocation_history(policy, core.frozen_at - 1)
+    jobs = tuple(Assignment(hashed(f"build-{index}"), hashed(f"intent-{index}"), policy.publisher, 2,
+                            core.reveal_close + index, "live", 10, "") for index in range(3))
+    target = CapacityPlan(policy.id, 150, 3, jobs)
+    ranked = allocate(target, history, mode="performance", reserve_delay=2)
+    static = allocate(target, history, mode="static", reserve_delay=2)
+    primary = {order.intent_id: set(order.groups[:3]) for order in static.orders}
+    groups = frozenset(seat.group for seat in policy.seats)
+    choices = (set(ranked.orders[0].groups[:3]), primary[jobs[1].intent_id], groups)
+    trials = tuple(TimingTrial(job.intent_id, 5000, tuple(WorkerTiming(group, 4000, group in matches)
+                                                      for group in sorted(groups)))
+                   for job, matches in zip(jobs, choices))
+    result = compare_allocation(target, history, trials, reserve_delay=2)
+    assert (result["wins"], result["losses"], result["ties"], result["reserved_units_per_arm"]) == (1, 1, 1, 150)
+    assert result["evidence"] == "TIMING_MODEL_ONLY"
+    assert compare_allocation(target, history, trials[::-1], reserve_delay=2) == result
+    assert ranked.start_at(target, jobs[0].intent_id, core, policy.seats[-1].group, groups) == core.frozen_at + 2
+    assert decode_record(Allocation, canonical(asdict(ranked))).id == ranked.id
+    with pytest.raises(ProtocolError, match="ALLOCATION_HISTORY_NOT_PRIOR"):
+        allocate(target, replace(history, epoch=2), mode="performance", reserve_delay=2)
+    with pytest.raises(ProtocolError, match="ALLOCATION_OUTSIDE_RELEASE_WINDOW"):
+        replace(ranked, history_closed_at=core.frozen_at).start_at(target, jobs[0].intent_id, core, "group-a", groups)
+    with pytest.raises(ProtocolError, match="UNMATCHED_ALLOCATION_TRIALS"):
+        compare_allocation(target, history, trials[:-1], reserve_delay=2)
+
+
+def test_pilot_replay_requires_two_distinct_signed_deliveries_and_reviewed_payment(shared, tmp_path, capsys):
+    from mona import cli
+
+    policy, core, _, issue = shared
+    signers = {name: Ed25519PrivateKey.generate() for name in ("fleet-a", "fleet-b", "reviewer")}
+    pins = {name: KeyPin(name, key.public_key().public_bytes_raw().hex()) for name, key in signers.items()}
+    close = core.reveal_close + 20
+    terms = PilotTerms(policy.id, "pilot-deal", (pins["fleet-a"], pins["fleet-b"]), pins["reviewer"], "fleet-b", 1000,
+                       core.frozen_at, close)
+    issued = [issue(revision=revision) for revision in ("pilot-one", "pilot-two")]
+    receipts = tuple(receipt for receipt, _, _ in issued)
+    releases = tuple(PilotRelease(pilot_receipt_id(receipt), key) for receipt, key, _ in issued)
+    notes = [(fleet.issuer, PilotRun(terms.id, release.receipt_id, CANDIDATE, hashed(f"{fleet.issuer}:{index}"),
+                                    core.reveal_close + index, 50, "shadow", "ALLOW"))
+             for fleet in terms.fleets for index, release in enumerate(releases)]
+
+    def signed(issuer, record):
+        return sign(record, issuer, signers[issuer].sign)
+
+    runs = tuple(signed(issuer, record) for issuer, record in notes)
+    costs = tuple(PilotCost(category, 100, hashed(category)) for category in COST_CATEGORIES)
+    review = PilotFinance(terms.id, close, hashed("order"), hashed("invoice"), hashed("settled"), 1100, 100, costs)
+    finance = signed("reviewer", review)
+
+    def replay(observations, payment):
+        return replay_pilot(terms, policy, releases, receipts, observations, payment, expected_terms_id=terms.id, now=close)
+
+    result = replay(runs, finance)
+    assert result["paid_repeat_attested"] and result["repeat_delivery_attested"]
+    assert not result["identity_and_settlement_independently_verified"]
+    assert (result["net_revenue_usd_micros"], result["cost_usd_micros"], result["contribution_usd_micros"]) == (1000, 500, 500)
+    assert not replay(runs[:-1], finance)["paid_repeat_attested"]
+    assert not replay(runs, None)["paid_repeat_attested"]
+    assert not replay(runs, signed("reviewer", replace(review, refunded_usd_micros=101)))["paid_repeat_attested"]
+    with pytest.raises(ProtocolError, match="FOREIGN_OR_DUPLICATE_PILOT_RUN"):
+        replay((*runs[:3], runs[0]), finance)
+    with pytest.raises(ProtocolError, match="PILOT_ALLOW_DOES_NOT_MATCH_RECEIPT"):
+        replay((signed(notes[0][0], replace(notes[0][1], wheel_digest=DIFFERENT)), *runs[1:]), finance)
+    with pytest.raises(ProtocolError, match="PILOT_FINANCE_NOT_RECONCILED_AFTER_WINDOW"):
+        replay(runs, signed("reviewer", replace(review, reviewed_at=close - 1)))
+
+    def document(name, value):
+        path = tmp_path / name
+        path.write_bytes(canonical(value))
+        return str(path)
+
+    options = ["pilot", "replay", "--terms-id", terms.id]
+    for name, value in (("terms", asdict(terms)), ("policy", asdict(policy)),
+                        ("releases", [asdict(item) for item in releases]), ("receipts", [asdict(item) for item in receipts]),
+                        ("runs", [asdict(item) for item in runs]), ("finance", asdict(finance))):
+        options.extend((f"--{name}", document(f"{name}.json", value)))
+    assert cli.main(options) == 0
+    assert json.loads(capsys.readouterr().out) == result
+
+
+@pytest.mark.parametrize("fleets", [1, 3, 10, 25])
+def test_booking_coalesces_fleet_demand_at_a_fixed_reservation(shared, fleets):
+    policy, core, _, _ = shared
+    quote = Assignment(hashed("build"), hashed("intent"), policy.publisher, 1, core.reveal_close, "live", 10, "")
+    cutoff = core.frozen_at
+    pins, requests = fleet_demand(policy, quote, cutoff, fleets)
+    limits = dict(cutoff=cutoff, now=cutoff, epoch_budget=50, publisher_quota=1)
+    booking = book_capacity(policy, (quote,), pins, requests, **limits)
+    assert booking == book_capacity(policy, (quote,), pins[::-1], (*requests[::-1], requests[0]), **limits)
+    assert booking.plan == CapacityPlan(policy.id, 50, 1, (quote,))
+    assert booking.plan_id == booking.plan.id
+    epoch = booking.epochs[0]
+    assert (epoch.booked_live_jobs, epoch.reserved_units, epoch.booked_fleet_requests) == (1, 50, fleets)
+    assert (epoch.coalesced_requests, epoch.duplicate_reservation_units) == (fleets - 1, (fleets - 1) * 50)
+
+
+def test_booking_preserves_audits_and_reports_holds(shared):
+    policy, core, _, _ = shared
+    cutoff = core.frozen_at
+    quote = Assignment(hashed("build"), hashed("intent"), policy.publisher, 1, core.reveal_close, "live", 10, "")
+    audit = replace(quote, build_key=hashed("audit build"), intent_id=hashed("audit intent"),
+                    kind="audit", audit_commitment=hashed("seal"))
+    unused = replace(quote, build_key=hashed("unused build"), intent_id=hashed("unused intent"))
+    keys, signed = fleet_demand(policy, quote, cutoff, 1)
+    read = dict(cutoff=cutoff, now=cutoff)
+    for budget, quota, reason in ((50, 2, "EPOCH_BUDGET"), (100, 1, "PUBLISHER_QUOTA")):
+        result = book_capacity(policy, (quote, audit, unused), keys, signed,
+                               epoch_budget=budget, publisher_quota=quota, **read)
+        assert result.plan == CapacityPlan(policy.id, budget, quota, (audit,))
+        assert {item.build_key: item.status for item in result.decisions} == {
+            audit.build_key: "BOOKED", quote.build_key: reason, unused.build_key: "NO_FLEET_DEMAND",
+        }
+    no_orders = book_capacity(policy, (quote,), keys, (), epoch_budget=50, publisher_quota=1, **read)
+    assert no_orders.plan is None and no_orders.epochs[0].reserved_units == 0
+    with pytest.raises(ProtocolError, match="AUDIT_RESERVATION_EXCEEDS_LIMITS"):
+        book_capacity(policy, (audit,), keys, (), epoch_budget=49, publisher_quota=2, **read)
+
+
+def test_booking_rejects_bad_pins_tampered_terms_and_future_cutoff(shared):
+    policy, core, _, _ = shared
+    cutoff = core.frozen_at
+    quote = Assignment(hashed("build"), hashed("intent"), policy.publisher, 1, core.reveal_close, "live", 10, "")
+    pins, requests = fleet_demand(policy, quote, cutoff, 1)
+    limits = dict(epoch_budget=50, publisher_quota=1, now=cutoff, cutoff=cutoff)
+    for quotes, keys, evidence, overrides, reason in (
+        ((quote,), policy.keys[:1], requests, {}, "CONFLICTING_FLEET_PINS"),
+        ((quote,), (*pins, replace(pins[0], issuer="other-fleet")), requests, {}, "CONFLICTING_FLEET_PINS"),
+        ((quote,), (replace(pins[0], issuer="other-fleet"),), requests, {}, "UNENROLLED_FLEET"),
+        ((replace(quote, unit_price=11),), pins, requests, {}, "FLEET_DEMAND_OUTSIDE_BOOKING"),
+        ((quote,), pins, requests, {"cutoff": cutoff - 1}, "FLEET_DEMAND_OUTSIDE_BOOKING"),
+        ((quote,), pins, requests, {"now": cutoff - 1}, "INVALID_BOOKING_LIMITS"),
+        ((quote, quote), pins, requests, {}, "DUPLICATE_BOOKING_QUOTE"),
+        ((quote,), pins, (replace(requests[0], signature="00" * 64),), {}, "BAD_SIGNATURE"),
+    ):
+        with pytest.raises(ProtocolError, match=reason):
+            book_capacity(policy, quotes, keys, evidence, **(limits | overrides))
+
+
+def test_booking_cli_signs_and_replays_canonical_capacity_plan(shared, tmp_path, monkeypatch, capsysbinary):
+    from mona import cli
+
+    policy, core, _, issue = shared
+    cutoff = core.frozen_at
+    receipt, build, _ = issue()
+    signed = receipt.transcript.intent
+    quote = Assignment(build, signed.id, policy.publisher, 1, core.reveal_close, "live", 10, "")
+    key = Ed25519PrivateKey.generate()
+    pin = KeyPin("fleet", key.public_key().public_bytes_raw().hex())
+
+    def document(name, value):
+        path = tmp_path / name
+        path.write_bytes(canonical(value))
+        return str(path)
+
+    base = ["booking", "--policy", document("policy.json", asdict(policy)), "--cutoff", str(cutoff)]
+    monkeypatch.setattr(cli.time, "time", lambda: cutoff - 1)
+    monkeypatch.setattr(cli, "_signing_key", lambda path: key)
+    assert cli.main([*base, "quote", "--intent", document("intent.json", asdict(signed)),
+                     "--epoch", "1", "--unit-price", "10"]) == 0
+    offered = capsysbinary.readouterr().out
+    assert decode_record(Assignment, offered) == quote
+    quote_file = tmp_path / "quote.json"
+    quote_file.write_bytes(offered)
+    assert cli.main([*base, "sign", "--quote", str(quote_file),
+                     "--fleet", pin.issuer, "--key", "unused"]) == 0
+    request = json.loads(capsysbinary.readouterr().out)
+    monkeypatch.setattr(cli.time, "time", lambda: cutoff)
+    assert cli.main([*base, "plan", "--quotes", document("quotes.json", [asdict(quote)]),
+                     "--fleets", document("fleets.json", [asdict(pin)]), "--requests", document("requests.json", [request]),
+                     "--epoch-budget", "50", "--publisher-quota", "1"]) == 0
+    booking = json.loads(capsysbinary.readouterr().out)
+    plan = decode_record(CapacityPlan, canonical(booking["plan"]))
+    assert plan.assignments == (quote,) and booking["plan_id"] == plan.id
+
+
+def test_witness_refuses_unpinned_capacity_plan_at_startup(shared, tmp_path, capsys):
+    policy, core, _, _ = shared
+    quote = Assignment(hashed("build"), hashed("intent"), policy.publisher, 1, core.reveal_close, "live", 10, "")
+    policy_path = tmp_path / "policy.json"
+    capacity_path = tmp_path / "capacity.json"
+    policy_path.write_bytes(canonical(asdict(policy)))
+    capacity_path.write_bytes(canonical(asdict(CapacityPlan(policy.id, 50, 1, (quote,)))))
+    state = tmp_path / "state"
+    command = ["--endpoint", "http://127.0.0.1:1", "--seat", policy.seats[0].seat_id,
+               "--inbox", str(tmp_path / "inbox"), "--state", str(state),
+               "--shared-policy", str(policy_path), "--capacity-plan", str(capacity_path)]
+    assert neurons.witness_main(command) == 2 and "CAPACITY_PLAN_AND_PIN_REQUIRED" in capsys.readouterr().err
+    assert neurons.witness_main([*command, "--capacity-plan-id", hashed("wrong")]) == 2
+    assert "UNAPPROVED_CAPACITY_PLAN" in capsys.readouterr().err and not state.exists()
+
+
+def test_capacity_scores_from_frozen_reservations_and_replay_is_idempotent(shared, tmp_path, capsysbinary):
+    from mona import cli
+
     policy, core, _, issue = shared
     jobs, proofs = [], []
     nonce = hashed("private audit nonce")
@@ -391,7 +636,15 @@ def test_capacity_scores_from_frozen_reservations_and_replay_is_idempotent(share
         if suffix != "miss":
             proofs.append(CapacityProof(key, receipt, nonce if work == "audit" else ""))
     jobs = tuple(sorted(jobs, key=lambda job: (job.epoch, job.deadline, job.build_key)))
-    ledger = CapacityPlan(policy.id, 200, 4, jobs)
+    cutoff = core.frozen_at
+    key = Ed25519PrivateKey.generate()
+    pin = KeyPin("fleet", key.public_key().public_bytes_raw().hex())
+    requests = tuple(sign(FleetDemand(policy.id, quote_id(job), cutoff), pin.issuer, key.sign)
+                     for job in jobs if job.kind == "live")
+    booking = book_capacity(policy, jobs, (pin,), requests, cutoff=cutoff, now=cutoff,
+                            epoch_budget=200, publisher_quota=4)
+    ledger = booking.plan
+    assert ledger == CapacityPlan(policy.id, 200, 4, jobs)
     proofs = tuple(proofs)
 
     def settle(items, *, approved=None):
@@ -411,6 +664,18 @@ def test_capacity_scores_from_frozen_reservations_and_replay_is_idempotent(share
         settle((*proofs, proofs[0]))
     with pytest.raises(ProtocolError, match="UNAPPROVED_CAPACITY_PROOFS"):
         settle(proofs[1:], approved=capacity_proofs_id(proofs))
+
+    target = replace(ledger, assignments=(replace(jobs[1], epoch=3, deadline=core.reveal_close + 1),))
+    command = ["allocation", "--plan-id", ledger.id, "--proofs-id", capacity_proofs_id(proofs), "--epoch", "2",
+               "--target-id", target.id, "--mode", "performance", "--reserve-delay", "5"]
+    for name, value in (("policy", asdict(policy)), ("plan", asdict(ledger)), ("target", asdict(target)),
+                        ("proofs", [asdict(item) for item in proofs])):
+        path = tmp_path / f"{name}.json"
+        path.write_bytes(canonical(value))
+        command.extend((f"--{name}", str(path)))
+    assert cli.main(command) == 0
+    output = json.loads(capsysbinary.readouterr().out)
+    assert output["allocation_id"] == allocate(target, results, mode="performance", reserve_delay=5).id
 
 
 def test_capacity_weights_reconstruct_finalized_rows(shared, monkeypatch):
@@ -470,3 +735,89 @@ def test_capacity_weights_reconstruct_finalized_rows(shared, monkeypatch):
     empty = replace(receipt, groups=tuple(replace(group, score=0) for group in receipt.groups))
     with pytest.raises(ProtocolError, match="NO_CURRENT_CAPACITY_WEIGHTS"):
         propose_capacity_weights(reader, policy.subnet, empty, "validator", miners, now=now, max_age=180)
+
+
+def test_capacity_agreement_replays_two_attributed_finalized_rows(shared, monkeypatch):
+    from mona_subnet import chain
+
+    policy, core, _, _ = shared
+    subnet = replace(policy.subnet, genesis=neuron_chain.GENESIS, netuid=677)
+    validators = ("validator-a", "validator-b")
+    miners = tuple(CapacityMiner(seat.group, f"miner-{seat.group}") for seat in policy.seats)
+    keys = (*validators, *(miner.hotkey for miner in miners))
+    heights = {height: hashed(f"block-{height}") for height in (100, 101, 102, 103)}
+    commit_blocks = (heights[101], heights[102])
+    application = heights[103]
+    now = core.reveal_close + 5
+    origin = SubnetHead(subnet, "owner", heights[100], 100, now - 5)
+    end = SubnetHead(subnet, "owner", application, 103, now)
+    receipt = allocation_history(policy, origin.observed_at)
+    source = {commit_blocks[0]: b"a", commit_blocks[1]: b"b"}
+    ciphertexts = (hashed("cipher-a"), hashed("cipher-b"))
+
+    class Reader:
+        head = origin
+        updates = (101, 102, 0, 0, 0, 0, 0)
+        rows = ()
+        result = "ExtrinsicSuccess"
+
+        def block_hash(self, height):
+            return heights[height]
+
+        def block_number(self, block):
+            return next(height for height, known in heights.items() if known == block)
+
+        def value(self, pallet, item, args, block):
+            assert (pallet, args[0]) == ("SubtensorModule", 677)
+            if item == "Keys":
+                return keys[args[1]]
+            if item == "Uids":
+                return keys.index(args[1])
+            return {"ValidatorPermit": (True, True, False, False, False, False, False), "LastUpdate": self.updates,
+                    "MinAllowedWeights": 1, "MaxWeightsLimit": 65535, "WeightsVersionKey": 9,
+                    "CommitRevealWeightsEnabled": True, "Weights": self.rows}[item]
+
+        def events(self, block):
+            if block in source:
+                index = commit_blocks.index(block)
+                return (RuntimeEvent("System", self.result, (), 0),
+                        RuntimeEvent("SubtensorModule", "TimelockedWeightsCommitted",
+                                     (validators[index], 677, f"0x{ciphertexts[index]}", 10), 0))
+            assert block == application
+            return tuple(event for uid, validator in enumerate(validators) for event in (
+                RuntimeEvent("SubtensorModule", "WeightsSet", (677, uid), None),
+                RuntimeEvent("SubtensorModule", "TimelockedWeightsRevealed", (677, validator), None),
+            ))
+
+        def extrinsics(self, block):
+            return [f"0x{source[block].hex()}"]
+
+    reader = Reader()
+    monkeypatch.setattr(chain, "finalized_subnet", lambda reader, *args: reader.head)
+    monkeypatch.setattr(neuron_chain, "finalized_subnet", lambda reader, *args: reader.head)
+    monkeypatch.setattr(chain, "_subnet_at", lambda _reader, _net, block: {origin.block: origin, end.block: end}[block])
+    proposals = tuple(propose_capacity_weights(reader, subnet, receipt, validator, miners, now=now, max_age=180)
+                      for validator in validators)
+    reader.head = end
+    reader.rows = tuple(zip(proposals[0].uids, proposals[0].weights))
+    evidence = tuple(neuron_chain.CapacityApplication(neuron_chain.Submission(
+        proposal, blake2b(source[inclusion], digest_size=32).hexdigest(), ciphertext, 10), inclusion, application)
+        for proposal, inclusion, ciphertext in zip(proposals, commit_blocks, ciphertexts))
+
+    def check(items):
+        return neuron_chain.verify_capacity_agreement(reader, subnet, receipt, miners, validators, items, now=now)
+
+    result = check(evidence[::-1])
+    assert [item["validator"] for item in result["applications"]] == list(validators)
+    assert result["receipt_id"] == receipt.id and not result["clipping_verified"]
+    with pytest.raises(ProtocolError, match="INSUFFICIENT_OR_UNENROLLED_CAPACITY_VALIDATORS"):
+        check((evidence[0], evidence[0]))
+    with pytest.raises(ProtocolError, match="CAPACITY_APPLICATIONS_DIFFER_IN_BLOCK"):
+        check((evidence[0], replace(evidence[1], application_block=commit_blocks[1])))
+    reader.result = "ExtrinsicFailed"
+    with pytest.raises(ProtocolError, match="COMMIT_EVENT_MISMATCH"):
+        check(evidence)
+    reader.result = "ExtrinsicSuccess"
+    reader.updates = (101, 101, 0, 0, 0, 0, 0)
+    with pytest.raises(ProtocolError, match="WEIGHT_APPLICATION_NOT_ATTRIBUTABLE"):
+        check(evidence)

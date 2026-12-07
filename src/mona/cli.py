@@ -14,12 +14,16 @@ import time
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from mona_subnet.allocation import MODES, TimingTrial, allocate, compare_allocation
 from mona_subnet.authorization import endorse_report, issue_report, sign_weight_approval, verify_journal
+from mona_subnet.booking import FleetDemand, book_capacity, quote_id
 from mona_subnet.build_runner import BuildSpec
-from mona_subnet.capacity import CapacityPlan, CapacityProof, settle_capacity
+from mona_subnet.capacity import Assignment, CapacityPlan, CapacityProof, settle_capacity
 from mona_subnet.journal import replay_snapshot
-from mona_subnet.neuron_chain import GENESIS, TESTNET, run_capacity_submission, validator_wallet
+from mona_subnet.neuron_chain import (GENESIS, TESTNET, CapacityApplication, run_capacity_submission, validator_wallet,
+                                   verify_capacity_agreement)
 from mona_subnet.neurons import _exclusive
+from mona_subnet.pilot import PilotFinance, PilotRelease, PilotRun, PilotTerms, pilot_receipt_id, replay_pilot
 from mona_subnet.protocol import CandidateOpening, ReleaseCore, candidate_commitment
 from mona_subnet.scoring import verify_report
 from mona_subnet.verdict import Outcome
@@ -28,7 +32,7 @@ from mona_subnet.chain import (CapacityMiner, SubstrateReader, WeightProposal, o
 from mona_subnet.experiment import Study, compare
 from mona_subnet.incentives import ArchivedRound
 from mona_subnet.shared_receipts import (KeyPin, SharedIntent, SharedPolicy, SharedReceipt, SharedTranscript, attest_transcript,
-                                        canonical_transcript, verify_receipt)
+                                        build_key, canonical_transcript, verify_receipt)
 from mona_subnet.shared_status import CertifiedStatus, StatusCheckpoint, extend_status, status_lineage
 from mona_subnet.shared_study import DESIGN, DESIGN_ID, compare_shared
 from mona_subnet.worker import persist_once
@@ -44,6 +48,15 @@ from .revocations import RevocationBundle
 from .shared_gate import merge_recall_status
 from .state import State
 from .wheels import inspect_plan, wheel_paths, wheel_sha256
+
+
+def _capacity_inputs(command) -> None:
+    command.add_argument("--policy", type=Path, required=True)
+    command.add_argument("--plan", type=Path, required=True)
+    command.add_argument("--plan-id", required=True)
+    command.add_argument("--proofs", type=Path, required=True)
+    command.add_argument("--proofs-id", required=True)
+    command.add_argument("--epoch", type=int, required=True)
 
 
 def _parser() -> ArgumentParser:
@@ -132,17 +145,57 @@ def _parser() -> ArgumentParser:
     status_assembly.add_argument("--history", type=Path)
     status_assembly.add_argument("--declaration", type=Path, action="append", required=True)
     capacity = commands.add_parser("capacity", help="replay an approved capacity plan without paying or broadcasting")
-    capacity.add_argument("--policy", type=Path, required=True)
-    capacity.add_argument("--plan", type=Path, required=True)
-    capacity.add_argument("--plan-id", required=True)
-    capacity.add_argument("--proofs", type=Path, required=True)
-    capacity.add_argument("--proofs-id", required=True)
-    capacity.add_argument("--epoch", type=int, required=True)
+    _capacity_inputs(capacity)
     capacity.add_argument("--validator", help="validator hotkey for a read-only testnet weights proposal")
     capacity.add_argument("--miners", type=Path, help="canonical group/hotkey enrollment for testnet weights")
     capacity.add_argument("--proposal", type=Path, help="verify a previously prepared capacity weight row")
     capacity.add_argument("--block", help="finalized weight application block (requires --proposal)")
     capacity.add_argument("--submit-state", type=Path, help="opt in to testnet submission or reconcile an existing attempt")
+    capacity.add_argument("--agreement", type=Path, help="replay finalized applications from multiple testnet validators")
+    capacity.add_argument("--validators", type=Path, help="trusted hotkey allowlist for --agreement")
+    allocation = commands.add_parser("allocation", help="replay history and freeze or compare witness launch orders")
+    _capacity_inputs(allocation)
+    allocation.add_argument("--target", type=Path, required=True)
+    allocation.add_argument("--target-id", required=True)
+    allocation.add_argument("--reserve-delay", type=int, required=True)
+    control = allocation.add_mutually_exclusive_group(required=True)
+    control.add_argument("--mode", choices=MODES)
+    control.add_argument("--trace", type=Path, help="compare both arms on the same timing model input")
+    pilot = commands.add_parser("pilot", help="sign and replay reviewed pilot evidence without collecting payments")
+    actions = pilot.add_subparsers(dest="action", required=True)
+    terms_id = actions.add_parser("terms-id")
+    terms_id.add_argument("--terms", type=Path, required=True)
+    release = actions.add_parser("pin-release")
+    release.add_argument("--policy", type=Path, required=True)
+    release.add_argument("--receipt", type=Path, required=True)
+    attest = actions.add_parser("sign")
+    attest.add_argument("--kind", choices=("run", "finance"), required=True)
+    attest.add_argument("--document", type=Path, required=True)
+    attest.add_argument("--issuer", required=True)
+    attest.add_argument("--key", type=Path, required=True)
+    replay = actions.add_parser("replay")
+    for option in ("policy", "terms", "releases", "receipts", "runs"):
+        replay.add_argument(f"--{option}", type=Path, required=True)
+    replay.add_argument("--terms-id", required=True)
+    replay.add_argument("--finance", type=Path)
+    booking = commands.add_parser("booking", help="authorize and replay pilot capacity bookings without payment")
+    booking.add_argument("--policy", type=Path, required=True)
+    booking.add_argument("--cutoff", type=int, required=True)
+    booking_actions = booking.add_subparsers(dest="action", required=True)
+    quote = booking_actions.add_parser("quote", help="derive a live quote from a pinned publisher's signed intent")
+    quote.add_argument("--intent", type=Path, required=True)
+    quote.add_argument("--epoch", type=int, required=True)
+    quote.add_argument("--unit-price", type=int, required=True)
+    demand = booking_actions.add_parser("sign", help="sign demand for one exact live quote")
+    demand.add_argument("--quote", type=Path, required=True)
+    demand.add_argument("--fleet", required=True)
+    demand.add_argument("--key", type=Path, required=True)
+    book = booking_actions.add_parser("plan", help="freeze budgeted bookings for capacity replay")
+    book.add_argument("--quotes", type=Path, required=True)
+    book.add_argument("--fleets", type=Path, required=True)
+    book.add_argument("--requests", type=Path, required=True)
+    book.add_argument("--epoch-budget", type=int, required=True)
+    book.add_argument("--publisher-quota", type=int, required=True)
     launcher = commands.add_parser("launch")
     launcher.add_argument("--root", type=Path, required=True)
     return parser
@@ -161,6 +214,31 @@ def _signing_key(path: Path) -> Ed25519PrivateKey:
 
 def _print(value: object) -> None:
     print(json.dumps(value, sort_keys=True))
+
+
+def _pilot(args) -> None:
+    if args.action == "terms-id":
+        print(decode_record(PilotTerms, bounded_read(args.terms)).id)
+    elif args.action == "sign":
+        raw = bounded_read(args.document)
+        body = decode_record(PilotRun, raw) if args.kind == "run" else decode_record(PilotFinance, raw)
+        sys.stdout.buffer.write(sign(body, args.issuer, _signing_key(args.key).sign).to_bytes())
+    else:
+        policy = decode_record(SharedPolicy, bounded_read(args.policy))
+        if args.action == "pin-release":
+            receipt = decode_record(SharedReceipt, bounded_read(args.receipt))
+            key = build_key(policy, policy.intent(receipt.transcript.intent))
+            result = verify_receipt(policy, receipt, expected_build_key=key, now=receipt.transcript.evaluated_at)
+            require(result.status == "MATCH", "PILOT_REQUIRES_MATCHING_RECEIPT")
+            sys.stdout.buffer.write(canonical(asdict(PilotRelease(pilot_receipt_id(receipt), key))))
+        else:
+            result = replay_pilot(decode_record(PilotTerms, bounded_read(args.terms)), policy,
+                                  decode_record(tuple[PilotRelease, ...], bounded_read(args.releases)),
+                                  decode_record(tuple[SharedReceipt, ...], bounded_read(args.receipts)),
+                                  decode_record(tuple[Envelope, ...], bounded_read(args.runs)),
+                                  Envelope.from_bytes(bounded_read(args.finance)) if args.finance else None,
+                                  expected_terms_id=args.terms_id, now=int(time.time()))
+            _print(result)
 
 
 def _shared_receipt(args) -> int:
@@ -387,13 +465,64 @@ def main(argv: list[str] | None = None) -> int:
             return _preflight(args)
         if args.command == "receipt":
             return _shared_receipt(args)
-        if args.command == "capacity":
+        if args.command == "pilot":
+            _pilot(args)
+            return 0
+        if args.command == "booking":
+            policy = decode_record(SharedPolicy, bounded_read(args.policy))
+            now = int(time.time())
+            if args.action == "quote":
+                signed = Envelope.from_bytes(bounded_read(args.intent))
+                release = policy.intent(signed)
+                require(now < args.cutoff <= release.core.frozen_at, "QUOTE_REQUIRES_CUTOFF_BEFORE_RELEASE")
+                quote = Assignment(build_key(policy, release), signed.id, policy.publisher, args.epoch,
+                                   release.core.reveal_close, "live", args.unit_price, "")
+                sys.stdout.buffer.write(canonical(asdict(quote)))
+            elif args.action == "sign":
+                quote = decode_record(Assignment, bounded_read(args.quote))
+                require(quote.kind == "live" and quote.publisher == policy.publisher
+                        and now < args.cutoff < quote.deadline, "QUOTE_NOT_OPEN_FOR_FLEET_DEMAND")
+                demand = FleetDemand(policy.id, quote_id(quote), args.cutoff)
+                sys.stdout.buffer.write(sign(demand, args.fleet, _signing_key(args.key).sign).to_bytes())
+            else:
+                report = book_capacity(policy, decode_record(tuple[Assignment, ...], bounded_read(args.quotes)),
+                                       decode_record(tuple[KeyPin, ...], bounded_read(args.fleets)),
+                                       decode_record(tuple[Envelope, ...], bounded_read(args.requests)),
+                                       cutoff=args.cutoff, now=now, epoch_budget=args.epoch_budget,
+                                       publisher_quota=args.publisher_quota)
+                sys.stdout.buffer.write(canonical(asdict(report)))
+            return 0
+        if args.command in ("capacity", "allocation"):
             policy = decode_record(SharedPolicy, bounded_read(args.policy))
             ledger = decode_record(CapacityPlan, bounded_read(args.plan))
             proofs = decode_record(tuple[CapacityProof, ...], bounded_read(args.proofs))
             now = int(time.time())
             result = settle_capacity(policy, ledger, proofs, expected_plan_id=args.plan_id,
                                      expected_proofs_id=args.proofs_id, epoch=args.epoch, now=now)
+            if args.command == "allocation":
+                target = decode_record(CapacityPlan, bounded_read(args.target))
+                require(target.policy_id == policy.id and target.id == args.target_id, "UNAPPROVED_ALLOCATION_TARGET")
+                if args.trace:
+                    _print(compare_allocation(target, result, decode_record(tuple[TimingTrial, ...], bounded_read(args.trace)),
+                                              reserve_delay=args.reserve_delay))
+                else:
+                    schedule = allocate(target, result, mode=args.mode, reserve_delay=args.reserve_delay)
+                    sys.stdout.buffer.write(canonical({"allocation_id": schedule.id, "allocation": asdict(schedule)}))
+                return 0
+            require(bool(args.agreement) == bool(args.validators), "CAPACITY_AGREEMENT_AND_VALIDATORS_REQUIRED")
+            if args.agreement:
+                require(args.miners is not None and not any((args.validator, args.proposal, args.block, args.submit_state))
+                        and policy.subnet.genesis == GENESIS and policy.subnet.netuid == 677, "INVALID_CAPACITY_AGREEMENT_MODE")
+                reader = SubstrateReader(TESTNET)
+                try:
+                    report = verify_capacity_agreement(reader, policy.subnet, result,
+                                decode_record(tuple[CapacityMiner, ...], bounded_read(args.miners)),
+                                decode_record(tuple[str, ...], bounded_read(args.validators)),
+                                decode_record(tuple[CapacityApplication, ...], bounded_read(args.agreement)), now=now)
+                    _print(report)
+                finally:
+                    reader.close()
+                return 0
             require(bool(args.proposal) == bool(args.block), "CAPACITY_OBSERVATION_REQUIRES_BLOCK_AND_PROPOSAL")
             require(not (args.proposal and args.submit_state), "CAPACITY_SUBMISSION_CONFLICTS_WITH_OBSERVATION")
             if args.validator or args.miners or args.proposal or args.submit_state:

@@ -66,6 +66,10 @@ Candidate success criteria to freeze **before** data: at least 80 paired release
 
 Each slice gets a separate, reviewed commit. The legacy install gate and historical chain replay must keep passing throughout. No new assurance appears in the README until its evidence can be replayed.
 
+Use the [external acceptance handoff](acceptance-handoff.md) to enroll operators and collect evidence for the live and commercial gates independently of the local demo.
+
+The [pilot booking flow](pilot-booking.md) turns signed fleet demand into a capped capacity plan. Witnesses can opt in to that exact plan before building; payment, live validator agreement, and measured economics remain separate evidence gates.
+
 | Order | Deliverable | Acceptance gate |
 | --- | --- | --- |
 | 1 | Portable receipt: new intent type, trusted policy, build key, replay of the closed commit/reveal transcript, three-of-five witnesses, three-of-four transcript notaries, and a read-only `mona receipt verify` | Same proof verifies in two separately configured process invocations given the same trust roots. Wrong bytes fail; missing groups are unknown; wrong build inputs, cloned keys, a modified transcript and stale receipts cannot become a match. No promotion or payment. |

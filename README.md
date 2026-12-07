@@ -58,6 +58,10 @@ make demo
 
 `make demo-shared` runs the opt-in shared gate on two locally configured PM2 services and writes replay evidence to `demo/shared-evidence/`. The [shared release runbook](docs/revamp.md#shared-status-and-promotion) covers receipt and status trust, and the [three-arm study design](docs/shared-study.md) defines how to test the network advantage. Same-host processes and distinct development keys do not establish independent operators, live rewards, or paid adoption.
 
+Use the [pilot booking runbook](docs/pilot-booking.md) to turn fleet-signed demand into a budgeted build plan and run a shadow pilot. The CLI books capacity; it does not charge fleets or pay builders.
+
+The [acceptance replay runbook](docs/acceptance-replay.md) covers matched launch-order testing, finalized validator agreement, and signed pilot evidence. The local tests do not establish that those external gates have passed.
+
 ## Operator Commands
 
 ```bash

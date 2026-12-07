@@ -16,15 +16,18 @@ import time
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
+from .allocation import Allocation
 from .authorization import verify_journal
+from .booking import require_booked_intent
 from .build_runner import BuildSpec, isolated_build
+from .capacity import CapacityPlan
 from .incentives import ArchivedRound, HORIZON, feed_key
 from .journal import Channel, RoundJournal, replay_snapshot
 from .protocol import BuildEvidence, IncentiveIntent, ReferenceChallenge, ReferenceResult, ReleaseCore, WitnessReveal
 from .round_runtime import RoundVerifier, WitnessRound
 from .round_transport import RoundClient, RoundServer, TransportUnavailable
 from .scoring import QUORUM, QuorumReport, verify_report
-from .shared_receipts import SharedPolicy, SharedRoundTrust, attest_transcript, canonical_transcript
+from .shared_receipts import SharedIntent, SharedPolicy, SharedRoundTrust, attest_transcript, canonical_transcript
 from .trust import AdjudicatedRoster, PinnedRoundTrust, decode_roster
 from .wire import Envelope, ProtocolError, canonical, decode_record, framed_hash, hex_bytes, identifier, require, sign
 from .worker import persist_once
@@ -98,10 +101,21 @@ def _state(root: Path, name: str) -> Path:
 
 
 def witness_round(endpoint: RoundClient, plan: RoundPlan, intent: Envelope, seat_id: str, state: Path,
-                  *, clock: Clock, signer: Signer, build_timeout: float) -> None:
+                  *, clock: Clock, signer: Signer, build_timeout: float, capacity: CapacityPlan | None = None,
+                  allocation: Allocation | None = None) -> None:
     trust, core = plan.trust, plan.trust.core
     release = trust.intent(intent)
     seat = trust.roster.seat(seat_id)
+    require(allocation is None or capacity is not None, "ALLOCATION_REQUIRES_CAPACITY_PLAN")
+    if capacity is not None:
+        if not isinstance(trust, SharedRoundTrust) or not isinstance(release, SharedIntent):
+            raise ProtocolError("CAPACITY_DISPATCH_REQUIRES_SHARED_INTENT")
+        require_booked_intent(trust.roster, capacity, intent.id, release)
+        if allocation is not None:
+            start = allocation.start_at(capacity, intent.id, core, seat.group,
+                                        frozenset(item.group for item in trust.roster.seats))
+            if clock() < start:
+                return
     path = _state(state, intent.id)
     delivery = (_state(path, framed_hash("delivery-endpoint", endpoint.endpoint))
                 if isinstance(trust, SharedRoundTrust) else path)
@@ -311,6 +325,10 @@ def witness_main(argv: list[str] | None = None) -> int:
     parser = ArgumentParser(prog="mona-witness")
     parser.add_argument("--endpoint", action="append", required=True)
     parser.add_argument("--shared-policy", type=Path)
+    parser.add_argument("--capacity-plan", type=Path, help="only build intents from this pinned capacity plan")
+    parser.add_argument("--capacity-plan-id", help="independently approved digest for --capacity-plan")
+    parser.add_argument("--allocation", type=Path, help="opt in to a pinned witness launch order")
+    parser.add_argument("--allocation-id", help="independently replayed digest for --allocation")
     parser.add_argument("--seat", required=True)
     parser.add_argument("--inbox", type=Path, required=True)
     parser.add_argument("--state", type=Path, required=True)
@@ -322,6 +340,16 @@ def witness_main(argv: list[str] | None = None) -> int:
         require(1 <= len(args.endpoint) <= 4 and len(set(args.endpoint)) == len(args.endpoint), "INVALID_ROUND_ENDPOINTS")
         policy = decode_record(SharedPolicy, read_document(args.shared_policy)) if args.shared_policy else None
         require(policy is not None or len(args.endpoint) == 1, "SHARED_POLICY_REQUIRED")
+        require(bool(args.capacity_plan) == bool(args.capacity_plan_id), "CAPACITY_PLAN_AND_PIN_REQUIRED")
+        capacity = decode_record(CapacityPlan, read_document(args.capacity_plan)) if args.capacity_plan else None
+        if capacity is not None:
+            require(policy is not None and (capacity.id, capacity.policy_id) == (args.capacity_plan_id, policy.id),
+                    "UNAPPROVED_CAPACITY_PLAN")
+        require(bool(args.allocation) == bool(args.allocation_id), "ALLOCATION_AND_PIN_REQUIRED")
+        allocation = decode_record(Allocation, read_document(args.allocation)) if args.allocation else None
+        if allocation is not None:
+            require(capacity is not None and (allocation.id, allocation.plan_id) == (args.allocation_id, capacity.id),
+                    "UNAPPROVED_ALLOCATION")
         clients = tuple(RoundClient(endpoint) for endpoint in args.endpoint)
         lock = _exclusive(args.state)
         try:
@@ -335,7 +363,8 @@ def witness_main(argv: list[str] | None = None) -> int:
                             intent = client.intent()
                             plan = RoundPlan.read(args.inbox / intent.id, policy)
                             witness_round(client, plan, intent, args.seat, args.state, clock=epoch_seconds,
-                                          signer=external_signer, build_timeout=args.build_timeout)
+                                          signer=external_signer, build_timeout=args.build_timeout, capacity=capacity,
+                                          allocation=allocation)
                         except (TransportUnavailable, FileNotFoundError, ProtocolError):
                             if len(clients) == 1:
                                 raise

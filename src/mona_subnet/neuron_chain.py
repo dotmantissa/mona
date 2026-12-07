@@ -9,12 +9,12 @@ import os
 from pathlib import Path
 
 from .capacity import CapacityReceipt
-from .chain import (CapacityMiner, WeightProposal, finalized_subnet, observe_capacity_weights,
+from .chain import (CapacityMiner, SubstrateReader, WeightProposal, finalized_subnet, observe_capacity_weights,
                     observe_report_weights, propose_capacity_weights, propose_weights)
 from .incentives import ArchivedRound
 from .protocol import IncentiveIntent, SubnetInstance
 from .scoring import verify_report
-from .wire import Envelope, canonical, decode_record, hex_bytes, identifier, require
+from .wire import Envelope, canonical, decode_record, digest, hex_bytes, identifier, require
 from .worker import persist_once
 
 
@@ -54,6 +54,69 @@ class Submission:
             require(self.reveal_round > 0, "INVALID_DRAND_ROUND")
         else:
             require(self.ciphertext == "" and self.reveal_round == 0, "UNEXPECTED_DRAND_ROUND")
+
+
+@dataclass(frozen=True, slots=True)
+class CapacityApplication:
+    submission: Submission
+    inclusion_block: str
+    application_block: str
+
+    def __post_init__(self) -> None:
+        digest(self.inclusion_block)
+        digest(self.application_block)
+
+
+def verify_capacity_agreement(reader: SubstrateReader, subnet: SubnetInstance, receipt: CapacityReceipt,
+                              miners: tuple[CapacityMiner, ...], validators: tuple[str, ...],
+                              applications: tuple[CapacityApplication, ...], *, now: int) -> dict:
+    require(subnet.genesis == GENESIS and subnet.netuid == 677, "MONA_TESTNET_ONLY")
+    for validator in validators:
+        identifier(validator)
+    enrolled = set(validators)
+    signers = {item.submission.proposal.validator_hotkey for item in applications}
+    require(2 <= len(signers) == len(applications) <= len(enrolled) == len(validators) <= 8 and signers <= enrolled,
+            "INSUFFICIENT_OR_UNENROLLED_CAPACITY_VALIDATORS")
+    blocks = {item.application_block for item in applications}
+    require(len(blocks) == 1, "CAPACITY_APPLICATIONS_DIFFER_IN_BLOCK")
+    block = next(iter(blocks))
+    head = finalized_subnet(reader, subnet, now, MAX_HEAD_AGE)
+    height = reader.block_number(block)
+    require(height <= head.height and reader.block_hash(height) == block, "WEIGHT_BLOCK_NOT_FINALIZED")
+    permits = reader.value("SubtensorModule", "ValidatorPermit", (subnet.netuid,), block)
+    updates = reader.value("SubtensorModule", "LastUpdate", (subnet.netuid,), block)
+    expected_rows = set()
+    verified = []
+    for item in sorted(applications, key=lambda application: application.submission.proposal.validator_hotkey):
+        record = item.submission
+        proposal = record.proposal
+        uid = proposal.validator_uid
+        inclusion_height = reader.block_number(item.inclusion_block)
+        require(proposal.commit_reveal and proposal.observed_height < inclusion_height < height
+                and reader.block_hash(inclusion_height) == item.inclusion_block, "CAPACITY_COMMIT_NOT_FINALIZED")
+        require(isinstance(permits, (list, tuple)) and uid < len(permits) and permits[uid] is True,
+                "VALIDATOR_NOT_PERMITTED_AT_APPLICATION")
+        require(isinstance(updates, (list, tuple)) and uid < len(updates) and updates[uid] == inclusion_height,
+                "WEIGHT_APPLICATION_NOT_ATTRIBUTABLE")
+        indexes = [index for index, extrinsic in enumerate(reader.extrinsics(item.inclusion_block))
+                   if blake2b(bytes.fromhex(extrinsic.removeprefix("0x")), digest_size=32).hexdigest() == record.extrinsic]
+        require(len(indexes) == 1, "CAPACITY_COMMIT_EXTRINSIC_UNCONFIRMED")
+        events = [event for event in reader.events(item.inclusion_block) if event.extrinsic == indexes[0]]
+        results = [event.name for event in events if event.pallet == "System"
+                   and event.name in ("ExtrinsicSuccess", "ExtrinsicFailed")]
+        commits = [event.attributes for event in events if event.pallet == "SubtensorModule"
+                   and event.name == "TimelockedWeightsCommitted"]
+        require(results == ["ExtrinsicSuccess"] and commits == [(proposal.validator_hotkey, subnet.netuid,
+                f"0x{record.ciphertext}", record.reveal_round)], "COMMIT_EVENT_MISMATCH")
+        observation = observe_capacity_weights(reader, proposal, subnet, receipt, proposal.validator_hotkey, miners,
+                                               now=now, max_age=MAX_HEAD_AGE, block=block)
+        expected_rows.add((proposal.uids, proposal.hotkeys, proposal.weights, proposal.version_key))
+        verified.append({"validator": proposal.validator_hotkey, "uid": uid, "extrinsic": record.extrinsic,
+                         "inclusion_block": item.inclusion_block, "observation": asdict(observation)})
+    require(len(expected_rows) == 1, "FINALIZED_CAPACITY_ROWS_DISAGREE")
+    return {"source": "FINALIZED_CAPACITY_AGREEMENT", "receipt_id": receipt.id, "plan_id": receipt.plan_id,
+            "application_block": block, "height": height, "applications": verified,
+            "independent_control_verified": False, "clipping_verified": False}
 
 
 class _CheckedCompose:
